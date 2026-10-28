@@ -47,6 +47,21 @@ namespace vaillant {
 
 class VaillantVRC720;
 
+// VRC720-family topology bounds (register map, discovery profiles): circuits
+// II 0x00..0x09 (0x09 = independent virtual native water), zones II 0x00..0x0A.
+static const uint8_t VRC720_CIRCUIT_COUNT = 10;
+static const uint8_t VRC720_ZONE_COUNT = 11;
+
+// Result of a topology discovery probe for one instance. UNKNOWN means the
+// probe got no usable answer (keep polling, the instance may be there);
+// INACTIVE is a confirmed negative answer (circuit type 0 / unbound zone),
+// so the instance is not polled again.
+enum class InstancePresence : uint8_t {
+  UNKNOWN,
+  ACTIVE,
+  INACTIVE,
+};
+
 // A decoded register value delivered to entity subscriptions.
 struct VRC720Value {
   bool valid{false};
@@ -76,6 +91,17 @@ class VaillantVRC720 final : public PollingComponent {
   void set_address(uint8_t address) { this->address_ = address; }
   uint8_t get_address() const { return this->address_; }
 
+  // Reuse passively observed values for polling: a register that another bus
+  // master read within this window is not polled actively again (0 = off).
+  void set_passive_freshness(uint32_t passive_freshness_ms) {
+    this->passive_freshness_ms_ = passive_freshness_ms;
+  }
+
+  // Skip polling instances that topology discovery confirmed inactive
+  // (circuit type 0, unbound zone, disabled DHW). Unknown instances keep
+  // being polled: an unanswered probe is not proof of absence.
+  void set_instance_gates(bool instance_gates) { this->instance_gates_ = instance_gates; }
+
   // Subscribe to register updates. One read request is sent per unique
   // (op, gg, rr, instance) key per poll cycle; every matching subscription is
   // invoked with the decoded value.
@@ -84,8 +110,11 @@ class VaillantVRC720 final : public PollingComponent {
 
   // Queue a B524 write. After a successful write the register is re-read (when
   // something subscribes to it) so entities refresh from the device.
+  // `on_complete` (optional) is invoked with the eBUS-level result before the
+  // readback is queued, so callers can revert optimistic state on failure.
   void write_register(uint8_t op, uint8_t gg, uint16_t rr, uint8_t write_instance,
-                      const std::vector<uint8_t> &value, uint8_t read_instance);
+                      const std::vector<uint8_t> &value, uint8_t read_instance,
+                      std::function<void(bool success)> &&on_complete = nullptr);
 
  protected:
   struct Subscription {
@@ -95,6 +124,8 @@ class VaillantVRC720 final : public PollingComponent {
     uint8_t instance;
     B524ValueType value_type;
     VRC720ValueCallback callback;
+    // When a passive response last delivered this key's value (millis()).
+    uint32_t last_passive_ms{0};
   };
 
   struct PendingPoll {
@@ -110,6 +141,12 @@ class VaillantVRC720 final : public PollingComponent {
   VRC720Value decode_value_(B524ValueType value_type, const std::vector<uint8_t> &value);
   bool has_subscription_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance) const;
   void pump_poll_();
+  // Poll gates (see set_instance_gates): false only for a confirmed-inactive
+  // instance; UNKNOWN and ACTIVE are polled.
+  bool instance_pollable_(uint8_t op, uint8_t gg, uint8_t instance) const;
+  // Passive reuse (see set_passive_freshness): true when a passive response
+  // delivered this key's value within the freshness window.
+  bool passively_fresh_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance, uint32_t now) const;
   void handle_passive_frame_(const ebus::EBUSDecodedFrame &frame);
   void handle_passive_response_(const ebus::EBUSDecodedFrame &response);
 
@@ -128,6 +165,16 @@ class VaillantVRC720 final : public PollingComponent {
     uint8_t instance{0};
   };
   PassiveRead passive_read_;
+
+  // Topology discovery results (probed in setup(), register map "Discovery").
+  uint32_t passive_freshness_ms_{25000};
+  bool instance_gates_{true};
+  InstancePresence dhw_presence_{InstancePresence::UNKNOWN};
+  uint16_t dhw_circuit_type_{0};
+  InstancePresence circuit_presence_[VRC720_CIRCUIT_COUNT]{};
+  uint16_t circuit_type_[VRC720_CIRCUIT_COUNT]{};
+  InstancePresence zone_presence_[VRC720_ZONE_COUNT]{};
+  uint8_t zone_assignment_[VRC720_ZONE_COUNT]{};  // raw reply byte (0xFF = unbound)
 
   std::vector<Subscription> subscriptions_;
   // Fixed-capacity poll queue; sized to comfortably hold every unique
@@ -280,7 +327,9 @@ class VRC720Button final : public button::Button, public VRC720EntityBase {
 //   BOOST -> write RR=0x000D = 6 (one-time load), NONE -> write RR=0x000D = 0.
 // The entity does not publish until the operating mode has been read once
 // (mode_known_): the default Climate mode is OFF, and publishing it before the
-// mode register answers would show a spurious "off" in HA.
+// mode register answers would show a spurious "off" in HA. Control calls apply
+// optimistic state for immediate UI feedback and revert to the pre-call state
+// when a write fails; a successful write is settled by the readback.
 #ifdef USE_CLIMATE
 class VRC720Climate final : public climate::Climate, public Component {
  public:
@@ -296,7 +345,8 @@ class VRC720Climate final : public climate::Climate, public Component {
   void on_special_function_value_(const VRC720Value &value);
   void on_pump_value_(const VRC720Value &value);
   void update_action_();
-  void write_(uint16_t rr, B524WriteEncoding encoding, float value);
+  void write_(uint16_t rr, B524WriteEncoding encoding, float value,
+              std::function<void(bool success)> on_complete = nullptr);
 
   VaillantVRC720 *parent_{nullptr};
   uint8_t zone_{0};

@@ -96,6 +96,15 @@ ebus:
   uart_id: ebus_uart
   address: 0x31
   listen_only: false
+  # Ceiling on outbound telegrams per second (0 = unlimited), applied to every
+  # telegram including discovery, polls, writes and retries. The startup rate
+  # covers the identification/discovery burst, the steady rate the regular
+  # polling. Community-proposed defaults; raise them if your poll cycle takes
+  # too long.
+  rate_limit:
+    startup_per_second: 2
+    steady_per_second: 1
+    startup_duration: 60s
   # Drive the shield's RGB LED (GPIO23) as a bus status indicator:
   # green = bus traffic seen recently, red = bus silent (not connected or
   # stuck), blue = listen-only mode.
@@ -107,6 +116,13 @@ vaillant_vrc720:
   ebus_id: ebus_hub
   address: 0x15
   update_interval: 30s
+  # Reuse values that another bus master (e.g. the myVaillant gateway) read
+  # passively within this window instead of polling them actively again
+  # (0s disables the reuse).
+  passive_freshness: 25s
+  # Skip polling instances that topology discovery confirmed inactive
+  # (circuit type 0, unbound zone, disabled DHW circuit).
+  instance_gates: true
 
 # Time source for "daily" B516 energy statistics windows (today's date).
 time:

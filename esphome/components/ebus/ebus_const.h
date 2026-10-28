@@ -56,6 +56,17 @@ static const uint32_t EBUS_DRAIN_MS = 100;
 // would back off anyway. 200 us within the 0-620 range is a proven default.
 static const uint32_t EBUS_ARBITRATION_DELAY_US = 200;
 
+// Ceiling on outbound telegrams per second (0 = unlimited). This is a
+// component policy proposed by the community (Helianthus maintainer), not a
+// limit attributable to the eBUS Network Management specification: at most 2
+// telegrams/s during the first minute after boot (identification + discovery
+// burst), then at most 1 telegram/s. The hub applies it to every outbound
+// telegram, including discovery probes, polls, writes and arbitration
+// retries. Both rates and the startup window are configurable in YAML.
+static const float EBUS_RATE_LIMIT_STARTUP_PER_S = 2.0f;
+static const float EBUS_RATE_LIMIT_STEADY_PER_S = 1.0f;
+static const uint32_t EBUS_RATE_LIMIT_STARTUP_MS = 60000;
+
 // Retry counts. NACK retry semantics follow eBUS specification SS7.4 (also
 // described in protocols/ebus-services/ebus-overview.md); the counts are not
 // fixed by the protocol docs and chosen conservatively.

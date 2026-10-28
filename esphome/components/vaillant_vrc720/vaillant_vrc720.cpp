@@ -20,8 +20,6 @@ static const uint8_t DISCOVER_GG_CIRCUITS = 0x02;
 static const uint16_t DISCOVER_RR_CIRCUIT_TYPE = 0x0002;
 static const uint8_t DISCOVER_GG_ZONES = 0x03;
 static const uint16_t DISCOVER_RR_ZONE_CIRCUIT_ASSIGNMENT = 0x001C;
-static const uint8_t DISCOVER_CIRCUIT_MAX = 9;   // II 0x00..0x09 (0x09 = virtual native water)
-static const uint8_t DISCOVER_ZONE_MAX = 0x0A;   // II 0x00..0x0A
 
 // OP=0x00 ReadSystemInformation identifiers (register map).
 static const uint16_t SYSINFO_CIRCUIT_COUNT_MAXIMUM = 0x0000;
@@ -88,7 +86,10 @@ void VaillantVRC720::setup() {
                              });
   }
 
-  // Topology discovery: DHW circuit, heating circuits, zones.
+  // Topology discovery: DHW circuit, heating circuits, zones. The results
+  // gate later polling (see instance_pollable_): a confirmed-inactive
+  // instance is never polled again, an unanswered probe stays UNKNOWN and
+  // keeps being polled.
   auto dhw_payload = b524_build_read_request(B524_OP_GET_PARAMETER, DISCOVER_GG_DHW, 0x00,
                                              DISCOVER_RR_DHW_CIRCUIT_TYPE);
   this->hub_->send_request(this->address_, B524_PB, B524_SB, dhw_payload,
@@ -98,15 +99,21 @@ void VaillantVRC720::setup() {
                              }
                              auto reply = b524_parse_register_reply(response.data, DISCOVER_GG_DHW,
                                                                     DISCOVER_RR_DHW_CIRCUIT_TYPE);
-                             if (reply.valid) {
-                               uint16_t type;
-                               if (b524_decode_u16(reply.value, &type)) {
-                                 ESP_LOGI(TAG, "DHW circuit present (type=%u)", type);
-                               }
+                             if (!reply.valid) {
+                               return;
                              }
+                             uint16_t type;
+                             if (!b524_decode_u16(reply.value, &type)) {
+                               return;
+                             }
+                             this->dhw_circuit_type_ = type;
+                             this->dhw_presence_ =
+                                 type != 0 ? InstancePresence::ACTIVE : InstancePresence::INACTIVE;
+                             ESP_LOGI(TAG, "DHW circuit %s (type=%u)", type != 0 ? "present" : "inactive",
+                                      type);
                            });
 
-  for (uint8_t ii = 0; ii <= DISCOVER_CIRCUIT_MAX; ii++) {
+  for (uint8_t ii = 0; ii < VRC720_CIRCUIT_COUNT; ii++) {
     auto payload = b524_build_read_request(B524_OP_GET_PARAMETER, DISCOVER_GG_CIRCUITS, ii,
                                            DISCOVER_RR_CIRCUIT_TYPE);
     this->hub_->send_request(this->address_, B524_PB, B524_SB, payload,
@@ -116,16 +123,22 @@ void VaillantVRC720::setup() {
                                }
                                auto reply = b524_parse_register_reply(response.data, DISCOVER_GG_CIRCUITS,
                                                                       DISCOVER_RR_CIRCUIT_TYPE);
-                               if (reply.valid) {
-                                 uint16_t type;
-                                 if (b524_decode_u16(reply.value, &type)) {
-                                   ESP_LOGI(TAG, "Circuit %u present (type=%u)", ii + 1, type);
-                                 }
+                               if (!reply.valid) {
+                                 return;
                                }
+                               uint16_t type;
+                               if (!b524_decode_u16(reply.value, &type)) {
+                                 return;
+                               }
+                               this->circuit_type_[ii] = type;
+                               this->circuit_presence_[ii] =
+                                   type != 0 ? InstancePresence::ACTIVE : InstancePresence::INACTIVE;
+                               ESP_LOGI(TAG, "Circuit %u %s (type=%u)", ii + 1,
+                                        type != 0 ? "present" : "inactive", type);
                              });
   }
 
-  for (uint8_t ii = 0; ii <= DISCOVER_ZONE_MAX; ii++) {
+  for (uint8_t ii = 0; ii < VRC720_ZONE_COUNT; ii++) {
     auto payload = b524_build_read_request(B524_OP_GET_PARAMETER, DISCOVER_GG_ZONES, ii,
                                            DISCOVER_RR_ZONE_CIRCUIT_ASSIGNMENT);
     this->hub_->send_request(this->address_, B524_PB, B524_SB, payload,
@@ -135,13 +148,20 @@ void VaillantVRC720::setup() {
                                }
                                auto reply = b524_parse_register_reply(response.data, DISCOVER_GG_ZONES,
                                                                       DISCOVER_RR_ZONE_CIRCUIT_ASSIGNMENT);
-                               if (reply.valid) {
-                                 int8_t assignment;
-                                 if (b524_decode_i8(reply.value, &assignment)) {
-                                   ESP_LOGI(TAG, "Zone %u present (circuit assignment=%d)", ii + 1,
-                                            assignment);
-                                 }
+                               if (!reply.valid) {
+                                 return;
                                }
+                               int8_t assignment;
+                               if (!b524_decode_i8(reply.value, &assignment)) {
+                                 return;
+                               }
+                               // Raw reply byte preserved (register map): 0xFF
+                               // (= -1) means the zone is not bound to a circuit.
+                               this->zone_assignment_[ii] = static_cast<uint8_t>(assignment);
+                               this->zone_presence_[ii] =
+                                   assignment == -1 ? InstancePresence::INACTIVE : InstancePresence::ACTIVE;
+                               ESP_LOGI(TAG, "Zone %u %s (circuit assignment=%d)", ii + 1,
+                                        assignment == -1 ? "unbound" : "present", assignment);
                              });
   }
 
@@ -166,9 +186,24 @@ void VaillantVRC720::update() {
   }
   LOG_UPDATE_INTERVAL(this);
 
-  // One read per unique (op, gg, rr, instance) key.
+  // One read per unique (op, gg, rr, instance) key, minus the keys a gate
+  // covers: instances that discovery confirmed inactive, and values another
+  // bus master read passively within the freshness window (the passive
+  // response already dispatched them to the subscriptions).
+  const uint32_t now_ms = millis();
+  unsigned skipped_inactive = 0;
+  unsigned skipped_fresh = 0;
   this->poll_queue_.clear();
   for (const auto &sub : this->subscriptions_) {
+    if (this->instance_gates_ && !this->instance_pollable_(sub.op, sub.gg, sub.instance)) {
+      skipped_inactive++;
+      continue;
+    }
+    if (this->passive_freshness_ms_ > 0 &&
+        this->passively_fresh_(sub.op, sub.gg, sub.rr, sub.instance, now_ms)) {
+      skipped_fresh++;
+      continue;
+    }
     bool found = false;
     for (const auto &pending : this->poll_queue_) {
       if (pending.op == sub.op && pending.gg == sub.gg && pending.rr == sub.rr &&
@@ -181,6 +216,10 @@ void VaillantVRC720::update() {
       this->poll_queue_.push({sub.op, sub.gg, sub.rr, sub.instance});
     }
   }
+  if (skipped_inactive > 0 || skipped_fresh > 0) {
+    ESP_LOGD(TAG, "Poll cycle: %u reads (skipped %u inactive instances, %u fresh passive values)",
+             static_cast<unsigned>(this->poll_queue_.size()), skipped_inactive, skipped_fresh);
+  }
   this->poll_active_ = true;
   this->poll_in_flight_ = 0;
   this->pump_poll_();
@@ -191,6 +230,8 @@ void VaillantVRC720::dump_config() {
   ESP_LOGCONFIG(TAG, "  Address: 0x%02X", this->address_);
   LOG_UPDATE_INTERVAL(this);
   ESP_LOGCONFIG(TAG, "  Subscriptions: %u", static_cast<unsigned>(this->subscriptions_.size()));
+  ESP_LOGCONFIG(TAG, "  Passive freshness: %us", static_cast<unsigned>(this->passive_freshness_ms_ / 1000));
+  ESP_LOGCONFIG(TAG, "  Instance gates: %s", this->instance_gates_ ? "enabled" : "disabled");
 }
 
 void VaillantVRC720::add_subscription(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance,
@@ -199,26 +240,42 @@ void VaillantVRC720::add_subscription(uint8_t op, uint8_t gg, uint16_t rr, uint8
 }
 
 void VaillantVRC720::write_register(uint8_t op, uint8_t gg, uint16_t rr, uint8_t write_instance,
-                                    const std::vector<uint8_t> &value, uint8_t read_instance) {
+                                    const std::vector<uint8_t> &value, uint8_t read_instance,
+                                    std::function<void(bool success)> &&on_complete) {
   if (this->hub_ == nullptr) {
     return;
   }
   if (this->hub_->is_listen_only()) {
     ESP_LOGW(TAG, "Write GG=0x%02X RR=0x%04X ignored: eBUS hub is in listen-only mode", gg, rr);
+    if (on_complete) {
+      on_complete(false);
+    }
     return;
   }
   auto payload = b524_build_write_request(op, gg, write_instance, rr, value);
-  this->hub_->send_request(this->address_, B524_PB, B524_SB, payload,
-                           [this, op, gg, rr, read_instance](bool success, const ebus::EBUSResponse &) {
-                             if (!success) {
-                               ESP_LOGW(TAG, "Write GG=0x%02X RR=0x%04X failed", gg, rr);
-                               return;
-                             }
-                             ESP_LOGD(TAG, "Write GG=0x%02X RR=0x%04X ok", gg, rr);
-                             if (this->has_subscription_(op, gg, rr, read_instance)) {
-                               this->queue_read_(op, gg, rr, read_instance);
-                             }
-                           });
+  this->hub_->send_request(
+      this->address_, B524_PB, B524_SB, payload,
+      [this, op, gg, rr, read_instance, on_complete](bool success, const ebus::EBUSResponse &response) {
+        // Notify the caller first so it can revert optimistic state before
+        // the readback below settles the entity from the device.
+        if (on_complete) {
+          on_complete(success);
+        }
+        if (!success) {
+          ESP_LOGW(TAG, "Write GG=0x%02X RR=0x%04X failed", gg, rr);
+          return;
+        }
+        // The write reply is not a confirmed layout (protocol doc: write
+        // replies may be short acknowledgements); log it for wire evidence.
+        char hex[3 * ebus::EBUS_MAX_DATA_LEN];
+        ESP_LOGD(TAG, "Write GG=0x%02X RR=0x%04X ok (reply: %s)", gg, rr,
+                 format_hex_pretty_to(hex, response.data.data(), response.data.size(), ' '));
+        // Settle the new state from the device: re-read the register so the
+        // subscribed entities publish the confirmed value.
+        if (this->has_subscription_(op, gg, rr, read_instance)) {
+          this->queue_read_(op, gg, rr, read_instance);
+        }
+      });
 }
 
 void VaillantVRC720::queue_read_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance) {
@@ -365,6 +422,36 @@ bool VaillantVRC720::has_subscription_(uint8_t op, uint8_t gg, uint16_t rr, uint
   return false;
 }
 
+bool VaillantVRC720::instance_pollable_(uint8_t op, uint8_t gg, uint8_t instance) const {
+  // Only the OP=0x02 local families have a topology probe. OP=0x06
+  // controller-mediated devices have no local presence probe (yet), so they
+  // stay pollable.
+  if (op != B524_OP_GET_PARAMETER) {
+    return true;
+  }
+  InstancePresence presence = InstancePresence::UNKNOWN;
+  if (gg == DISCOVER_GG_DHW) {
+    presence = this->dhw_presence_;
+  } else if (gg == DISCOVER_GG_CIRCUITS && instance < VRC720_CIRCUIT_COUNT) {
+    presence = this->circuit_presence_[instance];
+  } else if (gg == DISCOVER_GG_ZONES && instance < VRC720_ZONE_COUNT) {
+    presence = this->zone_presence_[instance];
+  }
+  // UNKNOWN is pollable: an unanswered probe is not proof of absence.
+  return presence != InstancePresence::INACTIVE;
+}
+
+bool VaillantVRC720::passively_fresh_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance,
+                                       uint32_t now) const {
+  for (const auto &sub : this->subscriptions_) {
+    if (sub.op == op && sub.gg == gg && sub.rr == rr && sub.instance == instance &&
+        sub.last_passive_ms != 0 && now - sub.last_passive_ms < this->passive_freshness_ms_) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void VaillantVRC720::pump_poll_() {
   while (this->poll_in_flight_ < MAX_POLL_IN_FLIGHT && !this->poll_queue_.empty()) {
     PendingPoll pending = this->poll_queue_.front();
@@ -424,6 +511,15 @@ void VaillantVRC720::handle_passive_response_(const ebus::EBUSDecodedFrame &resp
   this->passive_read_.active = false;
   if (!this->has_subscription_(read.op, read.gg, read.rr, read.instance)) {
     return;
+  }
+  // Another master just read this key: stamp every matching subscription so
+  // the next poll cycle can reuse the value instead of re-reading it (see
+  // set_passive_freshness).
+  const uint32_t now_ms = millis();
+  for (auto &sub : this->subscriptions_) {
+    if (sub.op == read.op && sub.gg == read.gg && sub.rr == read.rr && sub.instance == read.instance) {
+      sub.last_passive_ms = now_ms;
+    }
   }
   std::vector<uint8_t> data(response.data, response.data + response.data_len);
   ESP_LOGI(TAG, "passive update: OP=0x%02X GG=0x%02X RR=0x%04X II=0x%02X (%u bytes)", read.op,
@@ -486,8 +582,16 @@ void VRC720Number::control(float value) {
       b524_encode_u8(static_cast<uint8_t>(std::lround(value)), &encoded);
       break;
   }
-  this->parent_->write_register(this->op_, this->gg_, this->rr_, this->write_instance_, encoded,
-                                this->instance_);
+  // The new value is not published here: the readback after the write
+  // publishes the confirmed device state. On failure, snap back to the last
+  // known state so the UI does not keep the optimistic value.
+  this->parent_->write_register(
+      this->op_, this->gg_, this->rr_, this->write_instance_, encoded, this->instance_,
+      [this](bool success) {
+        if (!success && this->has_state()) {
+          this->publish_state(this->state);
+        }
+      });
 }
 #endif
 
@@ -516,8 +620,15 @@ void VRC720Select::control(size_t index) {
   } else {
     b524_encode_u8(static_cast<uint8_t>(raw), &encoded);
   }
-  this->parent_->write_register(this->op_, this->gg_, this->rr_, this->write_instance_, encoded,
-                                this->instance_);
+  // As with numbers: the readback publishes the confirmed state; on failure
+  // snap back to the last known option.
+  this->parent_->write_register(
+      this->op_, this->gg_, this->rr_, this->write_instance_, encoded, this->instance_,
+      [this](bool success) {
+        if (!success && this->has_state()) {
+          this->publish_state(this->active_index_);
+        }
+      });
 }
 #endif
 
@@ -720,7 +831,8 @@ void VRC720Climate::update_action_() {
   }
 }
 
-void VRC720Climate::write_(uint16_t rr, B524WriteEncoding encoding, float value) {
+void VRC720Climate::write_(uint16_t rr, B524WriteEncoding encoding, float value,
+                           std::function<void(bool success)> on_complete) {
   std::vector<uint8_t> encoded;
   switch (encoding) {
     case B524WriteEncoding::F32:
@@ -737,10 +849,31 @@ void VRC720Climate::write_(uint16_t rr, B524WriteEncoding encoding, float value)
   // instance 0xFF (register map write templates).
   const uint8_t write_instance = this->dhw_ ? 0xFF : this->zone_;
   this->parent_->write_register(B524_OP_GET_PARAMETER, this->dhw_ ? CLIMATE_GG_DHW : CLIMATE_GG_ZONES, rr,
-                                write_instance, encoded, this->dhw_ ? 0 : this->zone_);
+                                write_instance, encoded, this->dhw_ ? 0 : this->zone_,
+                                std::move(on_complete));
 }
 
 void VRC720Climate::control(const climate::ClimateCall &call) {
+  // Optimistic state is applied below for immediate UI feedback; on a failed
+  // write it is reverted to these pre-call values. A successful write is
+  // settled by the readback, which publishes the confirmed device state.
+  const climate::ClimateMode prev_mode = this->mode;
+  const auto prev_preset = this->preset;  // optional<ClimatePreset>
+  const float prev_target = this->target_temperature;
+  auto revert = [this, prev_mode, prev_preset, prev_target](bool success) {
+    if (success) {
+      return;
+    }
+    this->mode = prev_mode;
+    this->preset = prev_preset;
+    if (!std::isnan(prev_target)) {
+      this->target_temperature = prev_target;
+    }
+    this->update_action_();
+    if (this->mode_known_) {
+      this->publish_state();
+    }
+  };
   if (call.get_mode().has_value()) {
     const auto mode = *call.get_mode();
     uint16_t raw;
@@ -758,8 +891,8 @@ void VRC720Climate::control(const climate::ClimateCall &call) {
         ESP_LOGW(TAG, "Unsupported climate mode");
         return;
     }
-    this->write_(this->dhw_ ? CLIMATE_RR_DHW_MODE : CLIMATE_RR_ZONE_MODE, B524WriteEncoding::U16,
-                 raw);
+    this->write_(this->dhw_ ? CLIMATE_RR_DHW_MODE : CLIMATE_RR_ZONE_MODE, B524WriteEncoding::U16, raw,
+                 revert);
     this->mode = mode;
     this->mode_known_ = true;
     this->update_action_();
@@ -767,7 +900,7 @@ void VRC720Climate::control(const climate::ClimateCall &call) {
   if (call.get_target_temperature().has_value()) {
     const float target = *call.get_target_temperature();
     this->write_(this->dhw_ ? CLIMATE_RR_DHW_SETPOINT : CLIMATE_RR_ZONE_MANUAL_SETPOINT,
-                 B524WriteEncoding::F32, target);
+                 B524WriteEncoding::F32, target, revert);
     this->target_temperature = target;
   }
   if (call.get_preset().has_value()) {
@@ -775,7 +908,7 @@ void VRC720Climate::control(const climate::ClimateCall &call) {
     if (preset == climate::CLIMATE_PRESET_BOOST) {
       if (this->dhw_) {
         // Start a one-time DHW load (same write as the one_time_dhw_load button).
-        this->write_(CLIMATE_RR_DHW_SPECIAL_FUNCTION, B524WriteEncoding::U8, 6);
+        this->write_(CLIMATE_RR_DHW_SPECIAL_FUNCTION, B524WriteEncoding::U8, 6, revert);
       } else {
         // Quick veto: set point first, then duration (protocol doc 4.9,
         // VRC720 family write order).
@@ -787,16 +920,16 @@ void VRC720Climate::control(const climate::ClimateCall &call) {
           return;
         }
         this->write_(CLIMATE_RR_ZONE_QUICK_VETO_SETPOINT, B524WriteEncoding::F32,
-                     this->target_temperature);
+                     this->target_temperature, revert);
         this->write_(CLIMATE_RR_ZONE_QUICK_VETO_TIME, B524WriteEncoding::F32,
-                     this->quick_veto_duration_);
+                     this->quick_veto_duration_, revert);
       }
       this->preset = preset;
     } else {
       // NONE cancels the special function: quick veto / ventilation boost for
       // zones (RR=0x000E = 0), one-time load for DHW (RR=0x000D = 0).
       this->write_(this->dhw_ ? CLIMATE_RR_DHW_SPECIAL_FUNCTION : CLIMATE_RR_ZONE_SPECIAL_FUNCTION,
-                   B524WriteEncoding::U8, 0);
+                   B524WriteEncoding::U8, 0, revert);
       this->preset = climate::CLIMATE_PRESET_NONE;
     }
   }

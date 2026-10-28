@@ -27,8 +27,13 @@ CONF_REGISTER = "register"
 CONF_CIRCUIT = "circuit"
 CONF_ZONE = "zone"
 CONF_DEVICE = "device"
+CONF_PASSIVE_FRESHNESS = "passive_freshness"
+CONF_INSTANCE_GATES = "instance_gates"
 
 DEFAULT_VRC720_ADDRESS = 0x15
+# Reuse a passively observed value for this long instead of polling the
+# register actively again (0s disables the reuse).
+DEFAULT_PASSIVE_FRESHNESS = "25s"
 
 vaillant_ns = cg.esphome_ns.namespace("vaillant")
 VaillantVRC720 = vaillant_ns.class_("VaillantVRC720", cg.PollingComponent)
@@ -89,6 +94,16 @@ CONFIG_SCHEMA = cv.Schema(
         cv.GenerateID(): cv.declare_id(VaillantVRC720),
         cv.Required(CONF_EBUS_ID): cv.use_id(ebus.EBUSHub),
         cv.Optional(CONF_ADDRESS, default=DEFAULT_VRC720_ADDRESS): validate_target_address,
+        # When another bus master (e.g. the myVaillant gateway) reads a
+        # subscribed register, reuse that passively observed value for this
+        # long instead of issuing an active read of the same register.
+        cv.Optional(CONF_PASSIVE_FRESHNESS, default=DEFAULT_PASSIVE_FRESHNESS): (
+            cv.positive_time_period_milliseconds
+        ),
+        # Skip polling instances that topology discovery confirmed inactive
+        # (circuit type 0, unbound zone, disabled DHW circuit). Instances with
+        # an unanswered discovery probe stay UNKNOWN and keep being polled.
+        cv.Optional(CONF_INSTANCE_GATES, default=True): cv.boolean,
     }
 ).extend(cv.polling_component_schema("30s"))
 
@@ -99,6 +114,8 @@ async def to_code(config):
     hub = await cg.get_variable(config[CONF_EBUS_ID])
     cg.add(var.set_ebus_hub(hub))
     cg.add(var.set_address(config[CONF_ADDRESS]))
+    cg.add(var.set_passive_freshness(config[CONF_PASSIVE_FRESHNESS].total_milliseconds))
+    cg.add(var.set_instance_gates(config[CONF_INSTANCE_GATES]))
 
 
 # ---- shared helpers for the entity platforms --------------------------------

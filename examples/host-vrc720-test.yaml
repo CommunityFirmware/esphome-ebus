@@ -38,6 +38,11 @@ ebus:
   id: ebus_hub
   uart_id: ebus_uart
   address: 0x31
+  # The test asserts two full poll cycles within ~12 s, so the default
+  # outbound rate ceiling (2/s startup, 1/s steady) is disabled here.
+  rate_limit:
+    startup_per_second: 0
+    steady_per_second: 0
 
 vaillant_vrc720:
   id: vrc720

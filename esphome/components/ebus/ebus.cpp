@@ -34,6 +34,7 @@ void EBUSHub::setup() {
     }
   }
   this->last_rx_ms_ = millis();
+  this->rate_startup_until_ms_ = millis() + this->rate_startup_duration_ms_;
   if (this->listen_only_) {
     ESP_LOGW(TAG, "listen-only mode: requests are queued but never transmitted");
   }
@@ -80,6 +81,8 @@ void EBUSHub::dump_config() {
   ESP_LOGCONFIG(TAG, "eBUS hub:");
   ESP_LOGCONFIG(TAG, "  Address: 0x%02X", this->address_);
   ESP_LOGCONFIG(TAG, "  Arbitration delay: %u us", (unsigned) this->arbitration_delay_us_);
+  ESP_LOGCONFIG(TAG, "  Rate limit: %.1f/s startup (%us), %.1f/s steady", this->rate_startup_per_s_,
+                (unsigned) (this->rate_startup_duration_ms_ / 1000), this->rate_steady_per_s_);
   ESP_LOGCONFIG(TAG, "  Transactions: %u ok, %u failed (%u bus lost, %u CRC errors)", this->stat_success_,
                 this->stat_failed_, this->stat_bus_lost_, this->stat_crc_errors_);
   ESP_LOGCONFIG(TAG, "  Passive: %u frames, %u responses seen", this->stat_frames_seen_,
@@ -183,8 +186,16 @@ void EBUSHub::loop() {
         this->bus_free_at_us_ = now_us;
       }
       if (now_us - this->bus_free_at_us_ >= this->arbitration_delay_us_) {
+        // Reset the stamp whether or not the rate limiter lets us start: a
+        // rate-deferred telegram must re-yield the start of the bus-free
+        // phase that is current when the rate window opens. Jumping into a
+        // phase un-yielded collides with the initiators that did grab its
+        // start (echo mismatch on the first byte).
         this->bus_free_stamped_ = false;
-        this->start_transaction_();
+        if (this->rate_allows_(now)) {
+          this->last_tx_start_ms_ = now;
+          this->start_transaction_();
+        }
       }
     } else {
       this->bus_free_stamped_ = false;
@@ -219,6 +230,15 @@ bool EBUSHub::bus_idle_(uint32_t now) const {
     return true;
   }
   return now - this->last_rx_ms_ >= EBUS_BUS_IDLE_MS;
+}
+
+bool EBUSHub::rate_allows_(uint32_t now) const {
+  float per_s = now < this->rate_startup_until_ms_ ? this->rate_startup_per_s_ : this->rate_steady_per_s_;
+  if (per_s <= 0.0f) {
+    return true;
+  }
+  const uint32_t min_interval_ms = static_cast<uint32_t>(1000.0f / per_s);
+  return now - this->last_tx_start_ms_ >= min_interval_ms;
 }
 
 void EBUSHub::start_transaction_() {

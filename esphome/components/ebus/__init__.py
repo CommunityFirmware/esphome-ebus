@@ -13,11 +13,35 @@ CONF_EBUS_ADDRESS = "address"
 CONF_LISTEN_ONLY = "listen_only"
 CONF_STATUS_LED = "status_led"
 CONF_ARBITRATION_DELAY = "arbitration_delay"
+CONF_RATE_LIMIT = "rate_limit"
+CONF_RATE_LIMIT_STARTUP = "startup_per_second"
+CONF_RATE_LIMIT_STEADY = "steady_per_second"
+CONF_RATE_LIMIT_STARTUP_DURATION = "startup_duration"
 
 DEFAULT_EBUS_ADDRESS = 0x31
 # Microseconds to yield after the bus is observed free before starting a
 # telegram (range 0-620).
 DEFAULT_ARBITRATION_DELAY_US = 200
+# Community-proposed default policy (not from the eBUS NM spec): at most 2
+# telegrams/s during the first minute after boot, then 1 telegram/s. 0
+# disables a phase's limit.
+DEFAULT_RATE_LIMIT_STARTUP_PER_S = 2.0
+DEFAULT_RATE_LIMIT_STEADY_PER_S = 1.0
+DEFAULT_RATE_LIMIT_STARTUP_DURATION = "60s"
+
+RATE_LIMIT_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_RATE_LIMIT_STARTUP, default=DEFAULT_RATE_LIMIT_STARTUP_PER_S): cv.float_range(
+            min=0, max=100
+        ),
+        cv.Optional(CONF_RATE_LIMIT_STEADY, default=DEFAULT_RATE_LIMIT_STEADY_PER_S): cv.float_range(
+            min=0, max=100
+        ),
+        cv.Optional(
+            CONF_RATE_LIMIT_STARTUP_DURATION, default=DEFAULT_RATE_LIMIT_STARTUP_DURATION
+        ): cv.positive_time_period_milliseconds,
+    }
+)
 
 ebus_ns = cg.esphome_ns.namespace("ebus")
 EBUSHub = ebus_ns.class_("EBUSHub", cg.Component, uart.UARTDevice)
@@ -48,6 +72,11 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_ARBITRATION_DELAY, default=DEFAULT_ARBITRATION_DELAY_US): cv.int_range(
             min=0, max=620
         ),
+        # Ceiling on outbound telegrams per second (0 = unlimited), applied to
+        # every telegram including discovery, polls, writes and retries. The
+        # startup rate applies for `startup_duration` after boot, the steady
+        # rate afterwards.
+        cv.Optional(CONF_RATE_LIMIT): RATE_LIMIT_SCHEMA,
         # Optional RGB light entity driven by the hub as a status LED:
         # green = bus traffic seen recently, red = bus silent (not connected
         # or stuck), blue = listen-only mode.
@@ -76,6 +105,15 @@ async def to_code(config):
     cg.add(var.set_address(config[CONF_EBUS_ADDRESS]))
     cg.add(var.set_listen_only(config[CONF_LISTEN_ONLY]))
     cg.add(var.set_arbitration_delay(config[CONF_ARBITRATION_DELAY]))
+    if CONF_RATE_LIMIT in config:
+        rate_limit = config[CONF_RATE_LIMIT]
+        cg.add(
+            var.set_rate_limit(
+                rate_limit[CONF_RATE_LIMIT_STARTUP],
+                rate_limit[CONF_RATE_LIMIT_STEADY],
+                rate_limit[CONF_RATE_LIMIT_STARTUP_DURATION].total_milliseconds,
+            )
+        )
     if CONF_STATUS_LED in config:
         status_led = await cg.get_variable(config[CONF_STATUS_LED])
         cg.add(var.set_status_led(status_led))

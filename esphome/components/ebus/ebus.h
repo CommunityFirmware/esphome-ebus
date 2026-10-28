@@ -66,6 +66,16 @@ class EBUSHub : public Component, public uart::UARTDevice {
     this->arbitration_delay_us_ = arbitration_delay_us;
   }
 
+  // Ceiling on outbound telegrams per second (0 = unlimited), applied to every
+  // telegram including discovery, polls, writes and arbitration retries. The
+  // startup rate applies for `startup_duration_ms` after setup(), the steady
+  // rate afterwards (see ebus_const.h for the default policy).
+  void set_rate_limit(float startup_per_second, float steady_per_second, uint32_t startup_duration_ms) {
+    this->rate_startup_per_s_ = startup_per_second;
+    this->rate_steady_per_s_ = steady_per_second;
+    this->rate_startup_duration_ms_ = startup_duration_ms;
+  }
+
 #ifdef USE_LIGHT
   // Optional status LED (any RGB light entity). The hub drives it from
   // loop(): green = bus traffic seen recently, red = bus silent (not
@@ -132,6 +142,7 @@ class EBUSHub : public Component, public uart::UARTDevice {
   void handle_rx_byte_(uint8_t byte, uint32_t now);
   void check_timeouts_(uint32_t now);
   bool bus_idle_(uint32_t now) const;
+  bool rate_allows_(uint32_t now) const;
 #ifdef USE_LIGHT
   void update_status_led_(uint32_t now);
 #endif
@@ -181,6 +192,14 @@ class EBUSHub : public Component, public uart::UARTDevice {
   bool bus_free_stamped_{false};
   uint32_t bus_free_at_us_{0};
   uint32_t arbitration_delay_us_{EBUS_ARBITRATION_DELAY_US};
+
+  // Outbound rate ceiling (see ebus_const.h): at most one telegram start per
+  // rate window; the startup window begins at setup().
+  float rate_startup_per_s_{EBUS_RATE_LIMIT_STARTUP_PER_S};
+  float rate_steady_per_s_{EBUS_RATE_LIMIT_STEADY_PER_S};
+  uint32_t rate_startup_duration_ms_{EBUS_RATE_LIMIT_STARTUP_MS};
+  uint32_t rate_startup_until_ms_{0};
+  uint32_t last_tx_start_ms_{0};
 
   PassiveFrameDecoder decoder_;
   std::vector<std::function<void(const EBUSDecodedFrame &)>> frame_callbacks_;

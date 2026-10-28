@@ -46,6 +46,15 @@ struct EBUSResponse {
 // on success.
 using EBUSRequestCallback = std::function<void(bool success, const EBUSResponse &response)>;
 
+// A bus participant observed passively (diagnostics only, never transmitted
+// to). Populated from the src/dst addresses of every foreign telegram the
+// passive decoder reports.
+struct EBUSPeer {
+  uint8_t address{0};
+  uint32_t last_seen_ms{0};
+  uint32_t frame_count{0};
+};
+
 class EBUSHub : public Component, public uart::UARTDevice {
  public:
   void setup() override;
@@ -104,6 +113,14 @@ class EBUSHub : public Component, public uart::UARTDevice {
   uint32_t get_stat_responses_seen() const { return this->stat_responses_seen_; }
   uint32_t get_stat_rx_bytes() const { return this->stat_rx_bytes_; }
 
+  // Passively observed bus participants (diagnostics). Fixed capacity: an
+  // eBUS has few participants; a full table simply stops tracking new ones.
+  static const size_t MAX_PEERS = 32;
+  size_t get_peer_count() const { return this->peer_count_; }
+  const EBUSPeer *get_peer(size_t index) const {
+    return index < this->peer_count_ ? &this->peers_[index] : nullptr;
+  }
+
  protected:
   enum class State : uint8_t {
     IDLE,
@@ -143,6 +160,9 @@ class EBUSHub : public Component, public uart::UARTDevice {
   void check_timeouts_(uint32_t now);
   bool bus_idle_(uint32_t now) const;
   bool rate_allows_(uint32_t now) const;
+  // Record a passively observed participant (src or dst of a foreign
+  // telegram). Own address and broadcast are ignored.
+  void note_peer_(uint8_t address, uint32_t now);
 #ifdef USE_LIGHT
   void update_status_led_(uint32_t now);
 #endif
@@ -204,6 +224,11 @@ class EBUSHub : public Component, public uart::UARTDevice {
   PassiveFrameDecoder decoder_;
   std::vector<std::function<void(const EBUSDecodedFrame &)>> frame_callbacks_;
   std::vector<std::function<void(const EBUSDecodedFrame &)>> response_callbacks_;
+
+  // Passively observed bus participants (see note_peer_).
+  EBUSPeer peers_[MAX_PEERS]{};
+  size_t peer_count_{0};
+  bool peer_table_full_{false};
 
 #ifdef USE_LIGHT
   light::LightState *status_led_{nullptr};

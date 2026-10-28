@@ -104,6 +104,15 @@ binary_sensor:
   - platform: vaillant_vrc720
     register: zone_valve_position
     zone: 0
+  # OP=0x06 device slots: device 1 is present (probed ACTIVE, polled), device 2
+  # answers with the empty-slot default 0xFF (probed INACTIVE, gated out of
+  # polling after the first cycle).
+  - platform: vaillant_vrc720
+    register: regulator_device_connected
+    device: 1
+  - platform: vaillant_vrc720
+    register: regulator_device_connected
+    device: 2
 
 number:
   - platform: vaillant_vrc720

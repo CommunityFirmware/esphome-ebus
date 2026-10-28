@@ -29,6 +29,7 @@ CONF_ZONE = "zone"
 CONF_DEVICE = "device"
 CONF_PASSIVE_FRESHNESS = "passive_freshness"
 CONF_INSTANCE_GATES = "instance_gates"
+CONF_DISCOVER_DEVICE_SLOTS = "discover_device_slots"
 
 DEFAULT_VRC720_ADDRESS = 0x15
 # Reuse a passively observed value for this long instead of polling the
@@ -104,6 +105,12 @@ CONFIG_SCHEMA = cv.Schema(
         # (circuit type 0, unbound zone, disabled DHW circuit). Instances with
         # an unanswered discovery probe stay UNKNOWN and keep being polled.
         cv.Optional(CONF_INSTANCE_GATES, default=True): cv.boolean,
+        # Probe subscribed OP=0x06 device slots (remote regulators,
+        # thermostats, VR71 modules) once at startup via the universal
+        # device_connected register and skip polling empty slots (they answer
+        # with an all-default value). Confirmed-inactive slots are re-probed
+        # every 10th poll cycle.
+        cv.Optional(CONF_DISCOVER_DEVICE_SLOTS, default=True): cv.boolean,
     }
 ).extend(cv.polling_component_schema("30s"))
 
@@ -116,6 +123,7 @@ async def to_code(config):
     cg.add(var.set_address(config[CONF_ADDRESS]))
     cg.add(var.set_passive_freshness(config[CONF_PASSIVE_FRESHNESS].total_milliseconds))
     cg.add(var.set_instance_gates(config[CONF_INSTANCE_GATES]))
+    cg.add(var.set_discover_device_slots(config[CONF_DISCOVER_DEVICE_SLOTS]))
 
 
 # ---- shared helpers for the entity platforms --------------------------------

@@ -51,6 +51,14 @@ class VaillantVRC720;
 // II 0x00..0x09 (0x09 = independent virtual native water), zones II 0x00..0x0A.
 static const uint8_t VRC720_CIRCUIT_COUNT = 10;
 static const uint8_t VRC720_ZONE_COUNT = 11;
+// OP=0x06 controller-mediated device groups (register map): remote regulators
+// (VRC7xx/VRT38x), thermostats (VR9x), functional modules (VR71). Profile
+// slots II 0x01..0x08; empty slots answer with all-default values (0xFF/NaN).
+static const uint8_t VRC720_DEVICE_GG_COUNT = 3;
+static const uint8_t VRC720_DEVICE_SLOT_COUNT = 8;
+// A confirmed-inactive device slot is re-probed on this cadence (poll cycles)
+// so a plugged-in module is picked up without probing every cycle.
+static const uint32_t VRC720_DEVICE_REPROBE_CYCLES = 10;
 
 // Result of a topology discovery probe for one instance. UNKNOWN means the
 // probe got no usable answer (keep polling, the instance may be there);
@@ -102,6 +110,14 @@ class VaillantVRC720 final : public PollingComponent {
   // being polled: an unanswered probe is not proof of absence.
   void set_instance_gates(bool instance_gates) { this->instance_gates_ = instance_gates; }
 
+  // Probe subscribed OP=0x06 device slots (regulators/thermostats/VR71) once
+  // at startup via the universal device_connected register, and skip polling
+  // slots that answer with an empty-slot default. Confirmed-inactive slots
+  // are re-probed every VRC720_DEVICE_REPROBE_CYCLES poll cycles.
+  void set_discover_device_slots(bool discover_device_slots) {
+    this->discover_device_slots_ = discover_device_slots;
+  }
+
   // Subscribe to register updates. One read request is sent per unique
   // (op, gg, rr, instance) key per poll cycle; every matching subscription is
   // invoked with the decoded value.
@@ -136,6 +152,11 @@ class VaillantVRC720 final : public PollingComponent {
   };
 
   void queue_read_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance);
+  // Probe one OP=0x06 device slot via the universal device_connected register
+  // (RR=0x0001) and record its presence. Only subscribed slots are probed.
+  void probe_device_slot_(uint8_t gg, uint8_t instance);
+  // Index of a device group in the slot table, or -1 if it is not one.
+  static int device_gg_index_(uint8_t gg);
   void handle_read_response_(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance,
                              const std::vector<uint8_t> &data);
   VRC720Value decode_value_(B524ValueType value_type, const std::vector<uint8_t> &value);
@@ -169,12 +190,16 @@ class VaillantVRC720 final : public PollingComponent {
   // Topology discovery results (probed in setup(), register map "Discovery").
   uint32_t passive_freshness_ms_{25000};
   bool instance_gates_{true};
+  bool discover_device_slots_{true};
+  uint32_t poll_cycles_{0};
   InstancePresence dhw_presence_{InstancePresence::UNKNOWN};
   uint16_t dhw_circuit_type_{0};
   InstancePresence circuit_presence_[VRC720_CIRCUIT_COUNT]{};
   uint16_t circuit_type_[VRC720_CIRCUIT_COUNT]{};
   InstancePresence zone_presence_[VRC720_ZONE_COUNT]{};
   uint8_t zone_assignment_[VRC720_ZONE_COUNT]{};  // raw reply byte (0xFF = unbound)
+  // OP=0x06 device slot presence, [device_gg_index_(gg)][II - 1].
+  InstancePresence device_presence_[VRC720_DEVICE_GG_COUNT][VRC720_DEVICE_SLOT_COUNT]{};
 
   std::vector<Subscription> subscriptions_;
   // Fixed-capacity poll queue; sized to comfortably hold every unique

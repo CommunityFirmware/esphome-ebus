@@ -55,6 +55,9 @@ void EBUSHub::setup() {
 
   this->decoder_.on_frame = [this](const EBUSDecodedFrame &frame) {
     this->stat_frames_seen_++;
+    const uint32_t now_ms = millis();
+    this->note_peer_(frame.src, now_ms);
+    this->note_peer_(frame.dst, now_ms);
     char hex[3 * EBUS_MAX_DATA_LEN];
     ESP_LOGD(TAG, "passive frame: 0x%02X -> 0x%02X PB 0x%02X SB 0x%02X NN %u: %s", frame.src, frame.dst, frame.pb,
              frame.sb, (unsigned) frame.data_len,
@@ -65,6 +68,9 @@ void EBUSHub::setup() {
   };
   this->decoder_.on_response = [this](const EBUSDecodedFrame &response) {
     this->stat_responses_seen_++;
+    const uint32_t now_ms = millis();
+    this->note_peer_(response.src, now_ms);
+    this->note_peer_(response.dst, now_ms);
     char hex[3 * EBUS_MAX_DATA_LEN];
     ESP_LOGD(TAG, "passive response: 0x%02X -> 0x%02X PB 0x%02X SB 0x%02X NN %u: %s", response.src, response.dst,
              response.pb, response.sb, (unsigned) response.data_len,
@@ -88,6 +94,39 @@ void EBUSHub::dump_config() {
   ESP_LOGCONFIG(TAG, "  Passive: %u frames, %u responses seen", this->stat_frames_seen_,
                 this->stat_responses_seen_);
   ESP_LOGCONFIG(TAG, "  RX bytes: %u", this->stat_rx_bytes_);
+  for (size_t i = 0; i < this->peer_count_; i++) {
+    const EBUSPeer &peer = this->peers_[i];
+    ESP_LOGCONFIG(TAG, "  Peer 0x%02X (%s): %u frames, last seen %us ago", peer.address,
+                  is_master_address(peer.address) ? "master" : "slave", peer.frame_count,
+                  (unsigned) ((millis() - peer.last_seen_ms) / 1000));
+  }
+}
+
+void EBUSHub::note_peer_(uint8_t address, uint32_t now) {
+  if (address == this->address_ || address == EBUS_BROADCAST || !is_valid_address(address)) {
+    return;
+  }
+  for (size_t i = 0; i < this->peer_count_; i++) {
+    if (this->peers_[i].address == address) {
+      this->peers_[i].last_seen_ms = now;
+      this->peers_[i].frame_count++;
+      return;
+    }
+  }
+  if (this->peer_count_ >= MAX_PEERS) {
+    if (!this->peer_table_full_) {
+      this->peer_table_full_ = true;
+      ESP_LOGW(TAG, "more than %u bus participants seen; not tracking further addresses",
+               (unsigned) MAX_PEERS);
+    }
+    return;
+  }
+  EBUSPeer &peer = this->peers_[this->peer_count_++];
+  peer.address = address;
+  peer.last_seen_ms = now;
+  peer.frame_count = 1;
+  ESP_LOGI(TAG, "bus participant: 0x%02X (%s)", address,
+           is_master_address(address) ? "master" : "slave");
 }
 
 bool EBUSHub::send_request(uint8_t dst, uint8_t pb, uint8_t sb, const std::vector<uint8_t> &data,

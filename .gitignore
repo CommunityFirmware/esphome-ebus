@@ -26,6 +26,3 @@ tests/unit/build/
 
 # Backup files and folders
 *.bak
-
-# macOS
-.DS_Store

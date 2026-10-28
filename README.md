@@ -170,6 +170,13 @@ when they are not polling themselves.
   well): green = bus traffic seen recently, red = bus silent, blue =
   listen-only mode.
 
+The hub also keeps a table of passively observed bus participants: every
+telegram another node sends is decoded and its source and destination are
+recorded (address, master/slave, frame count, last seen). New participants are
+logged (`bus participant: 0x08 (master)`) and the table is dumped at boot —
+useful to verify that the devices referenced in your YAML are actually on the
+bus.
+
 Wire-level framing, escaping, CRC and all timing constants follow the official
 eBUS signal specification; see the
 [protocol overview](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/protocols/ebus-services/ebus-overview.md)
@@ -184,6 +191,9 @@ vaillant_vrc720:
   ebus_id: ebus_hub     # required
   address: 0x15         # optional, default 0x15 (VRC 720)
   update_interval: 30s  # optional, default 30s
+  passive_freshness: 25s    # optional, reuse values other masters read (0s = off)
+  instance_gates: true      # optional, skip confirmed-inactive instances
+  discover_device_slots: true  # optional, probe OP=0x06 device slots
 ```
 
 On setup the component identifies the device, reads the system information
@@ -192,6 +202,15 @@ logging what it finds. Each poll cycle it reads every subscribed register once
 and dispatches the decoded value to all matching entities. It also decodes
 register replies that other bus nodes read from the device, so entities update
 from passively observed traffic too.
+
+- **`instance_gates`** — instances that discovery confirmed inactive (circuit
+  type 0, unbound zone, disabled DHW) are not polled; unanswered probes stay
+  unknown and keep being polled.
+- **`discover_device_slots`** — subscribed OP=0x06 device registers (remote
+  regulators, thermostats, VR71 modules) are probed once at startup via the
+  universal `device_connected` register; slots that answer with the
+  empty-slot default are not polled afterwards and are re-probed every 10th
+  poll cycle.
 
 ### Register catalog
 

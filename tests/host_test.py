@@ -20,6 +20,13 @@ against a Python VRC720 simulator connected through a PTY:
   (EBUS_DRAIN_MS) before starting the next telegram, or the two collide;
 - the interval in the test YAML triggers number/select/button writes, which
   the simulator verifies on the wire (OP=0x02 OT=0x01 GG II RR VALUE);
+- a foreign master (0x81) performs one register read of the VRC720 while the
+  hub is idle: the hub must passively decode the exchange and record both
+  participants in its peer table (console log);
+- the test YAML subscribes two OP=0x06 device slots: device 1 answers
+  device_connected=1 (probed present, keeps being polled), device 2 answers
+  with the empty-slot default 0xFF (probed inactive, gated out of polling
+  after the first cycle);
 - the firmware log is asserted for the entity states published from the
   polled registers.
 
@@ -142,6 +149,14 @@ POLL_VALUES = {
     (0x02, 0x03, 0x0028, 0x00): F32(48.5),  # zone_room_humidity (zone climate)
     (0x02, 0x03, 0x001B, 0x00): U16(0),  # zone_special_function_state -> none (zone climate)
     (0x02, 0x01, 0x000F, 0x00): U16(0),  # dhw_special_function_state -> none (dhw climate)
+    (0x06, 0x09, 0x0001, 0x01): U8(1),  # regulator_device_connected (device 1, present)
+}
+# Device-slot probe answers for slots the test YAML subscribes but that are
+# EMPTY on the simulated device: the all-default 0xFF reply (register map).
+# Not in POLL_VALUES: an inactive slot must be probed once and then gated out
+# of polling (asserted as an exact count in main()).
+DEVICE_PROBE_EMPTY = {
+    (0x06, 0x09, 0x0001, 0x02): U8(0xFF),  # regulator_device_connected (device 2, empty)
 }
 # circuit_count_maximum is an OP=0x00 system-info read (ID 0x0000).
 SYSINFO_VALUES = {0x0000: 2.0, 0x0001: 2.0, 0x0006: 1.0, 0x0007: 0.0}
@@ -159,6 +174,36 @@ B516_POWER_W = 1250.0
 # Identification reply (service 07 04): Vaillant 0xB5, device_id "BASS2",
 # sw 12.03 (BCD), SPN 417 (BCD 17 04, LSB first) -> model "VRC720".
 IDENTIFICATION = bytes([0xB5]) + b"BASS2" + bytes([0x12, 0x03, 0x17, 0x04])
+
+# ---- foreign-master scenario (hub peer table) --------------------------------
+# A foreign master (0xF1, a valid initiator address per the nibble pattern in
+# ebus-overview.md) reads a register from the VRC720 right after the first
+# AUTO-SYN. The hub must passively decode the exchange and record both
+# participants in its peer table. The register read (water_pressure) is NOT
+# subscribed by the test YAML, so the passive-value reuse does not skip any
+# active poll.
+
+
+def build_telegram(src, dst, pb, sb, data):
+    logical = bytes([src, dst, pb, sb, len(data)]) + bytes(data)
+    wire = bytearray(escape(logical))
+    crc = 0
+    for b in wire:
+        crc = crc8_update(crc, b)
+    wire += escape(bytes([crc]))
+    return bytes(wire)
+
+
+FOREIGN_MASTER = 0xF1
+FOREIGN_READ = bytes([0x02, 0x00, 0x00, 0x00, 0x39, 0x00])  # OP OT GG II RRlo RRhi
+FOREIGN_RESPONSE = build_response(bytes([0x01, 0x00, 0x39, 0x00]) + F32(2.0))
+# Full on-wire exchange: request telegram, slave ACK, response, master ACK.
+FOREIGN_EXCHANGE = (
+    build_telegram(FOREIGN_MASTER, DEVICE_ADDR, 0xB5, 0x24, FOREIGN_READ)
+    + bytes([ACK])
+    + FOREIGN_RESPONSE
+    + bytes([ACK])
+)
 
 # Writes the interval in the test YAML must produce:
 # (op, gg, ii, rr, value)
@@ -203,6 +248,13 @@ EXPECTED_LOG_LINES = [
     "'Date' >> '2026-10-22'",
     "'Zone Name 1' >> 'Living Room'",
     "'Regulator Device Firmware Version 1' >> '1.2.3'",
+    "'Regulator Device Connected 1' >> ON",
+    # OP=0x06 device slot discovery (device 1 present, device 2 empty).
+    "Device slot GG=0x09 II=1 present (device_connected=0x01)",
+    "Device slot GG=0x09 II=2 inactive (device_connected=0xFF)",
+    # Passively observed bus participants (foreign-master scenario).
+    "bus participant: 0xF1 (master)",
+    "bus participant: 0x15 (slave)",
     # B516 energy statistics and power sensors.
     "'Electrical Heating Energy Total' >> 15.00 kWh",
     "'Electrical Heating Energy Daily' >> 2.50 kWh",
@@ -249,6 +301,10 @@ class Simulator:
         self.last_syn_inject = None      # last AUTO-SYN injection
         self.syn_inject_count = 0
         self.hub_abort_syns = 0          # hub SYNs that aborted a transaction
+        # Foreign-master scenario: a full foreign telegram exchange is
+        # injected once, right after the first AUTO-SYN (a verified bus-free
+        # moment before any B524 traffic).
+        self.foreign_done = False
         # One-time slow-target scenario: a register read is answered only
         # after the hub's ACK timeout has fired (see EBUS_DRAIN_MS).
         self.late_answer_done = False
@@ -445,6 +501,8 @@ class Simulator:
     def lookup_register(self, op, gg, rr, ii):
         if (op, gg, rr, ii) in POLL_VALUES:
             return POLL_VALUES[(op, gg, rr, ii)]
+        if (op, gg, rr, ii) in DEVICE_PROBE_EMPTY:
+            return DEVICE_PROBE_EMPTY[(op, gg, rr, ii)]
         if gg == 0x01 and rr == 0x0001:
             return U16(1)  # DHW circuit type (topology discovery)
         if gg == 0x02 and rr == 0x0002:
@@ -566,6 +624,20 @@ class Simulator:
                         self.last_syn_inject = time.monotonic()
                         self.syn_inject_count += 1
                         self.send([SYN])
+                        # Foreign-master scenario: right after the first
+                        # injected SYN (a verified bus-free moment, before
+                        # any B524 traffic), a foreign master performs one
+                        # register read of the VRC720. The hub must decode
+                        # the exchange passively and record both
+                        # participants in its peer table. The exchange is
+                        # consumed by the hub in a single read pass, so the
+                        # AUTO-SYN cadence can continue right behind it (a
+                        # longer pause would let the arbitration lockout
+                        # decay over the silent bus-idle path instead of
+                        # over SYN symbols, which the test asserts on).
+                        if not self.foreign_done:
+                            self.foreign_done = True
+                            self.send(FOREIGN_EXCHANGE)
                 continue
             try:
                 data = os.read(self.fd, 4096)
@@ -677,6 +749,21 @@ def main():
                 failures.append(f"B516 statistics {key} answered {count} times, expected >= 2")
         if sim.b516_power_count < 2:
             failures.append("B516 power (sub-ID 0x14) not polled twice")
+        # Device slot gating: the empty slot (device 2) must be answered
+        # exactly twice - once by the startup probe and once by the first
+        # poll cycle (built before the probe result arrived) - and never
+        # again afterwards. The present slot (device 1) keeps being polled.
+        if not sim.foreign_done:
+            failures.append("foreign-master exchange never injected (peer table not exercised)")
+        n_dev1 = sim.poll_counts.get((0x06, 0x09, 0x0001, 0x01), 0)
+        n_dev2 = sim.poll_counts.get((0x06, 0x09, 0x0001, 0x02), 0)
+        if n_dev2 != 2:
+            failures.append(
+                f"empty device slot II=2 answered {n_dev2} times, expected exactly 2 "
+                "(startup probe + first poll cycle; must be gated out afterwards)"
+            )
+        if n_dev1 < 2:
+            failures.append(f"present device slot II=1 answered {n_dev1} times, expected >= 2")
         for w in EXPECTED_WRITES:
             if w not in sim.writes:
                 failures.append(f"expected write not seen on the wire: {w}")

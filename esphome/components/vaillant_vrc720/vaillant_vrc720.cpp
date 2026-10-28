@@ -27,6 +27,11 @@ static const uint16_t SYSINFO_ZONE_COUNT_MAXIMUM = 0x0001;
 static const uint16_t SYSINFO_INTERFACE_VERSION = 0x0006;
 static const uint16_t SYSINFO_INTERFACE_REVISION = 0x0007;
 
+// OP=0x06 controller-mediated device groups (register map) and the universal
+// device_connected register that exists for every group.
+static const uint8_t DEVICE_GGS[VRC720_DEVICE_GG_COUNT] = {0x09, 0x0A, 0x0C};
+static const uint16_t DEVICE_RR_CONNECTED = 0x0001;
+
 void VaillantVRC720::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Vaillant VRC720 at address 0x%02X...", this->address_);
   if (this->hub_ == nullptr) {
@@ -165,6 +170,25 @@ void VaillantVRC720::setup() {
                              });
   }
 
+  // OP=0x06 device slot discovery: probe only the (group, slot) pairs that
+  // subscribed entities use, via the universal device_connected register. An
+  // empty slot answers with an all-default value (0xFF) and is then gated out
+  // of polling (see instance_pollable_); unanswered probes stay UNKNOWN and
+  // keep being polled.
+  if (this->discover_device_slots_) {
+    // Unique subscribed (gg, ii) pairs; bounded by the slot table itself.
+    bool probed[VRC720_DEVICE_GG_COUNT][VRC720_DEVICE_SLOT_COUNT] = {};
+    for (const auto &sub : this->subscriptions_) {
+      int gg_index = device_gg_index_(sub.gg);
+      if (sub.op != B524_OP_GET_DEVICE_PARAMETER || gg_index < 0 || sub.instance < 1 ||
+          sub.instance > VRC720_DEVICE_SLOT_COUNT || probed[gg_index][sub.instance - 1]) {
+        continue;
+      }
+      probed[gg_index][sub.instance - 1] = true;
+      this->probe_device_slot_(sub.gg, sub.instance);
+    }
+  }
+
   // Start the first poll cycle immediately instead of waiting for the first
   // update interval.
   this->update();
@@ -185,6 +209,24 @@ void VaillantVRC720::update() {
     return;
   }
   LOG_UPDATE_INTERVAL(this);
+
+  this->poll_cycles_++;
+  // Re-probe confirmed-inactive device slots on a slow cadence so a module
+  // plugged in later is picked up without probing every cycle.
+  if (this->discover_device_slots_ && this->poll_cycles_ % VRC720_DEVICE_REPROBE_CYCLES == 0) {
+    bool reprobed[VRC720_DEVICE_GG_COUNT][VRC720_DEVICE_SLOT_COUNT] = {};
+    for (const auto &sub : this->subscriptions_) {
+      int gg_index = device_gg_index_(sub.gg);
+      if (sub.op != B524_OP_GET_DEVICE_PARAMETER || gg_index < 0 || sub.instance < 1 ||
+          sub.instance > VRC720_DEVICE_SLOT_COUNT ||
+          this->device_presence_[gg_index][sub.instance - 1] != InstancePresence::INACTIVE ||
+          reprobed[gg_index][sub.instance - 1]) {
+        continue;
+      }
+      reprobed[gg_index][sub.instance - 1] = true;
+      this->probe_device_slot_(sub.gg, sub.instance);
+    }
+  }
 
   // One read per unique (op, gg, rr, instance) key, minus the keys a gate
   // covers: instances that discovery confirmed inactive, and values another
@@ -232,6 +274,7 @@ void VaillantVRC720::dump_config() {
   ESP_LOGCONFIG(TAG, "  Subscriptions: %u", static_cast<unsigned>(this->subscriptions_.size()));
   ESP_LOGCONFIG(TAG, "  Passive freshness: %us", static_cast<unsigned>(this->passive_freshness_ms_ / 1000));
   ESP_LOGCONFIG(TAG, "  Instance gates: %s", this->instance_gates_ ? "enabled" : "disabled");
+  ESP_LOGCONFIG(TAG, "  Device slot discovery: %s", this->discover_device_slots_ ? "enabled" : "disabled");
 }
 
 void VaillantVRC720::add_subscription(uint8_t op, uint8_t gg, uint16_t rr, uint8_t instance,
@@ -274,6 +317,50 @@ void VaillantVRC720::write_register(uint8_t op, uint8_t gg, uint16_t rr, uint8_t
         // subscribed entities publish the confirmed value.
         if (this->has_subscription_(op, gg, rr, read_instance)) {
           this->queue_read_(op, gg, rr, read_instance);
+        }
+      });
+}
+
+int VaillantVRC720::device_gg_index_(uint8_t gg) {
+  for (uint8_t i = 0; i < VRC720_DEVICE_GG_COUNT; i++) {
+    if (DEVICE_GGS[i] == gg) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+void VaillantVRC720::probe_device_slot_(uint8_t gg, uint8_t instance) {
+  if (this->hub_ == nullptr) {
+    return;
+  }
+  auto payload = b524_build_read_request(B524_OP_GET_DEVICE_PARAMETER, gg, instance, DEVICE_RR_CONNECTED);
+  this->hub_->send_request(
+      this->address_, B524_PB, B524_SB, payload,
+      [this, gg, instance](bool success, const ebus::EBUSResponse &response) {
+        int gg_index = device_gg_index_(gg);
+        if (!success || gg_index < 0) {
+          // No answer: not proof of absence, the slot stays UNKNOWN/pollable.
+          return;
+        }
+        auto reply = b524_parse_register_reply(response.data, gg, DEVICE_RR_CONNECTED);
+        uint8_t connected;
+        if (!reply.valid || !b524_decode_u8(reply.value, &connected)) {
+          return;
+        }
+        // Register map: active devices answer with non-default values; an
+        // empty slot answers with the all-default 0xFF (or 0).
+        InstancePresence presence =
+            connected == 1 ? InstancePresence::ACTIVE : InstancePresence::INACTIVE;
+        this->device_presence_[gg_index][instance - 1] = presence;
+        ESP_LOGI(TAG, "Device slot GG=0x%02X II=%u %s (device_connected=0x%02X)", gg, instance,
+                 presence == InstancePresence::ACTIVE ? "present" : "inactive", connected);
+        if (presence == InstancePresence::ACTIVE) {
+          // Dispatch the probe value to subscribed entities (e.g. a
+          // device_connected binary sensor). A confirmed-inactive slot must
+          // not push its all-default reply into entities.
+          this->handle_read_response_(B524_OP_GET_DEVICE_PARAMETER, gg, DEVICE_RR_CONNECTED,
+                                      instance, response.data);
         }
       });
 }
@@ -423,19 +510,22 @@ bool VaillantVRC720::has_subscription_(uint8_t op, uint8_t gg, uint16_t rr, uint
 }
 
 bool VaillantVRC720::instance_pollable_(uint8_t op, uint8_t gg, uint8_t instance) const {
-  // Only the OP=0x02 local families have a topology probe. OP=0x06
-  // controller-mediated devices have no local presence probe (yet), so they
-  // stay pollable.
-  if (op != B524_OP_GET_PARAMETER) {
-    return true;
-  }
   InstancePresence presence = InstancePresence::UNKNOWN;
-  if (gg == DISCOVER_GG_DHW) {
-    presence = this->dhw_presence_;
-  } else if (gg == DISCOVER_GG_CIRCUITS && instance < VRC720_CIRCUIT_COUNT) {
-    presence = this->circuit_presence_[instance];
-  } else if (gg == DISCOVER_GG_ZONES && instance < VRC720_ZONE_COUNT) {
-    presence = this->zone_presence_[instance];
+  if (op == B524_OP_GET_PARAMETER) {
+    // Only the OP=0x02 local families have a topology probe.
+    if (gg == DISCOVER_GG_DHW) {
+      presence = this->dhw_presence_;
+    } else if (gg == DISCOVER_GG_CIRCUITS && instance < VRC720_CIRCUIT_COUNT) {
+      presence = this->circuit_presence_[instance];
+    } else if (gg == DISCOVER_GG_ZONES && instance < VRC720_ZONE_COUNT) {
+      presence = this->zone_presence_[instance];
+    }
+  } else if (op == B524_OP_GET_DEVICE_PARAMETER) {
+    // OP=0x06 device slots are gated by the device_connected probe.
+    int gg_index = device_gg_index_(gg);
+    if (gg_index >= 0 && instance >= 1 && instance <= VRC720_DEVICE_SLOT_COUNT) {
+      presence = this->device_presence_[gg_index][instance - 1];
+    }
   }
   // UNKNOWN is pollable: an unanswered probe is not proof of absence.
   return presence != InstancePresence::INACTIVE;

@@ -123,6 +123,9 @@ vaillant_vrc720:
   # Skip polling instances that topology discovery confirmed inactive
   # (circuit type 0, unbound zone, disabled DHW circuit).
   instance_gates: true
+  # Probe subscribed OP=0x06 device slots (remote regulators, thermostats,
+  # VR71 modules) once at startup and skip polling empty slots.
+  discover_device_slots: true
 
 # Time source for "daily" B516 energy statistics windows (today's date).
 time:

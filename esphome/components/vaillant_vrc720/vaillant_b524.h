@@ -64,7 +64,7 @@ std::vector<uint8_t> b524_build_system_info_request(uint16_t id);
 
 // A parsed B524 register read reply.
 struct B524RegisterReply {
-  bool valid{false};  // value-shaped reply with a matching header (>= 4 bytes)
+  bool valid{false};  // value-shaped reply with a matching header (>= 5 bytes)
   uint8_t flags{0};   // attribute byte (bit0=Visible, bit1=RW candidate)
   uint8_t gg{0};
   uint16_t rr{0};
@@ -72,8 +72,10 @@ struct B524RegisterReply {
 };
 
 // Parse a register read reply (OP=0x02/0x06). `expected_gg`/`expected_rr` must
-// match the reply header for the reply to be considered valid. Replies shorter
-// than 4 bytes are not successful register reads.
+// match the reply header for the reply to be considered valid. Only
+// value-shaped replies (>= 5 payload bytes) are register reads: empty,
+// status-only, short (2-3 bytes) and header-only (4 bytes) replies carry no
+// value and do not establish register absence or writability.
 B524RegisterReply b524_parse_register_reply(const std::vector<uint8_t> &data, uint8_t expected_gg,
                                             uint16_t expected_rr);
 

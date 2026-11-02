@@ -121,6 +121,44 @@ wifi_ssid: "..."
 wifi_password: "..."
 ```
 
+## Home Assistant sub-devices
+
+ESPHome can expose entities grouped as separate devices in Home Assistant,
+with the adapter acting as the hub. Declare the devices under `esphome:` and
+point entities at them with `device_id:`. Group by the physical bus device you
+contact — everything read from the regulator forms one device, the heat pump
+power query another:
+
+```yaml
+esphome:
+  name: vrc720-ebus-adapter
+  devices:
+    - id: system_regulator
+      name: "System Regulator"
+    - id: heat_pump
+      name: "Heat Pump"
+
+sensor:
+  - platform: vaillant_vrc720
+    register: outdoor_temperature
+    device_id: system_regulator
+  - platform: vaillant_vrc720
+    register: zone_room_temperature
+    zone: 0
+    device_id: system_regulator
+  - platform: vaillant_energy
+    power: true
+    address: 0x08
+    device_id: heat_pump
+```
+
+Remote controls (VR 92 etc.) read via the regulator's OP=0x06 device slots can
+be exposed as their own sub-devices the same way — see
+`examples/esp32-c6-vrc720.yaml`. Entities without a `device_id:` stay on the
+adapter device itself. Sub-device metadata is limited to name and area; on-bus
+firmware and serial numbers stay regular entities. Requires a recent Home
+Assistant version.
+
 ## Flashing the adapter
 
 The adapter ships with the closed-source eBUS firmware. Replacing it is a

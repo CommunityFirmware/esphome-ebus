@@ -11,6 +11,14 @@
 esphome:
   name: vrc720-host-test
   friendly_name: VRC720 Host Test
+  # Sub-device grouping (same pattern as the esp32 example): two physical
+  # devices contacted, two sub-devices. Entity names stay unchanged; the
+  # test harness asserts on them.
+  devices:
+    - id: system_regulator
+      name: "System Regulator"
+    - id: heat_pump
+      name: "Heat Pump"
 
 host:
 
@@ -59,21 +67,28 @@ vaillant_energy:
 sensor:
   - platform: vaillant_vrc720
     register: outdoor_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: flow_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: dhw_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: circuit_count_maximum
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: circuit_flow_temperature
     circuit: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_room_temperature
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: regulator_room_temperature
     device: 1
+    device_id: system_regulator
   # B516 energy statistics (sub-command 0x10) and the candidate sub-ID 0x14
   # current-electrical-power query. The daily window uses an explicit date so
   # the test does not depend on a time source.
@@ -82,83 +97,103 @@ sensor:
       source: electrical
       usage: heating
       period: total
+    device_id: system_regulator
   - platform: vaillant_energy
     statistics:
       source: electrical
       usage: dhw
       period: total
+    device_id: system_regulator
   - platform: vaillant_energy
     statistics:
       source: electrical
       usage: heating
       period: daily
       date: "2026-10-22"
+    device_id: system_regulator
   - platform: vaillant_energy
     power: true
+    device_id: heat_pump
 
 binary_sensor:
   - platform: vaillant_vrc720
     register: maintenance_active
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: dhw_pump_active
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_valve_position
     zone: 0
+    device_id: system_regulator
   # OP=0x06 device slots: device 1 is present (probed ACTIVE, polled), device 2
   # answers with the empty-slot default 0xFF (probed INACTIVE, gated out of
   # polling after the first cycle).
   - platform: vaillant_vrc720
     register: regulator_device_connected
     device: 1
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: regulator_device_connected
     device: 2
+    device_id: system_regulator
 
 number:
   - platform: vaillant_vrc720
     id: dhw_setpoint
     register: dhw_temperature_setpoint
+    device_id: system_regulator
   - platform: vaillant_vrc720
     id: zone_manual_setpoint
     register: heating_zone_room_manual_temperature_setpoint
     zone: 0
+    device_id: system_regulator
 
 select:
   - platform: vaillant_vrc720
     id: dhw_mode
     register: dhw_operating_mode
+    device_id: system_regulator
   - platform: vaillant_vrc720
     id: zone_mode
     register: heating_zone_operating_mode
     zone: 0
+    device_id: system_regulator
 
 text_sensor:
   - platform: vaillant_vrc720
     register: date
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_name
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: regulator_device_firmware_version
     device: 1
+    device_id: system_regulator
 
 button:
   - platform: vaillant_vrc720
     id: dhw_boost
     register: one_time_dhw_load
+    device_id: system_regulator
   - platform: vaillant_vrc720
     id: veto_cancel
     register: quick_veto_cancel
     zone: 0
+    device_id: system_regulator
 
 climate:
   - platform: vaillant_vrc720
     id: zone_climate
     zone: 0
     quick_veto_duration: 3
+    device_id: system_regulator
   - platform: vaillant_vrc720
     id: dhw_climate
     dhw: true
+    device_id: system_regulator
 
 # Exercise the write path end-to-end: the simulator on the other end of the
 # PTY verifies the B524 write telegrams (OP=0x02 OT=0x01 GG II RR VALUE).

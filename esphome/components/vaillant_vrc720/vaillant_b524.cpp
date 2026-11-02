@@ -25,8 +25,11 @@ std::vector<uint8_t> b524_build_system_info_request(uint16_t id) {
 B524RegisterReply b524_parse_register_reply(const std::vector<uint8_t> &data, uint8_t expected_gg,
                                             uint16_t expected_rr) {
   B524RegisterReply reply;
-  // Short responses (< 4 bytes) are not successful register reads.
-  if (data.size() < 4) {
+  // Only value-shaped replies (FLAGS GG RR_LO RR_HI VALUE..., 5+ bytes) are
+  // successful register reads. Shorter payloads are empty, status-only or
+  // short replies; exactly 4 bytes is a header-only reply without a value
+  // tail. None of these carries a register value.
+  if (data.size() < 5) {
     return reply;
   }
   reply.flags = data[0];

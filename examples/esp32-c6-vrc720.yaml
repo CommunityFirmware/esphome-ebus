@@ -20,6 +20,21 @@
 esphome:
   name: vrc720-ebus-adapter
   friendly_name: VRC720 eBUS Adapter
+  # Sub-devices: entities with a matching device_id are grouped under these
+  # devices in Home Assistant (the adapter itself acts as the hub). Group by
+  # the physical bus device: everything read from the regulator (0x15) lives
+  # on one sub-device, the heat pump power query (0x08) on the other. Remote
+  # controls (VR 92 etc.) read via the regulator's OP=0x06 device slots get
+  # their own sub-devices, as shown for slots 1 and 2 below.
+  devices:
+    - id: system_regulator
+      name: "System Regulator"
+    - id: heat_pump
+      name: "Heat Pump"
+    - id: vr92_device
+      name: "VR 92"
+    - id: thermostat_device
+      name: "Thermostat"
 
 esp32:
   # The eBUS Adapter Shield C6 uses an ESP32-C6-MINI-1 module (4 MB flash);
@@ -158,129 +173,168 @@ light:
 sensor:
   - platform: vaillant_vrc720
     register: outdoor_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: flow_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: water_pressure
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: dhw_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: dhw_cylinder_top_temperature
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: heating_fuel_consumption_total
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: priority_error_code
+    device_id: system_regulator
   # OP=0x00 system information
   - platform: vaillant_vrc720
     register: circuit_count_maximum
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_count_maximum
+    device_id: system_regulator
   # instanced: heating circuit 1 (YAML circuit: 0)
   - platform: vaillant_vrc720
     register: circuit_flow_temperature
     circuit: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: circuit_room_humidity
     circuit: 0
+    device_id: system_regulator
   # instanced: zone 1 (YAML zone: 0)
   - platform: vaillant_vrc720
     register: zone_room_temperature
     zone: 0
+    device_id: system_regulator
   # instanced: remote device slot 1 (regulator/thermostat/VR71)
   - platform: vaillant_vrc720
     register: regulator_room_temperature
     device: 1
+    device_id: vr92_device
   - platform: vaillant_vrc720
     register: thermostat_room_humidity
     device: 2
+    device_id: thermostat_device
   # B516 energy statistics (sub-command 0x10, watt-hours on the wire,
   # published in kWh). "total" is an all-time counter that ignores the date
   # and is ready for the HA energy dashboard (state_class: total_increasing);
   # "daily" windows depend on the regulator's own clock being correct.
+  # Served by the regulator itself, so they belong to the VRC 720 device.
   - platform: vaillant_energy
     statistics:
       source: electrical
       usage: heating
       period: total
+    device_id: system_regulator
   - platform: vaillant_energy
     statistics:
       source: electrical
       usage: dhw
       period: total
+    device_id: system_regulator
   # B516 sub-ID 0x14 "current electrical power" (candidate, unit unconfirmed
   # on the wire): sent to the heat pump at 0x08. If it never answers, the
   # sensor stays unknown and the query is retried each cycle.
   - platform: vaillant_energy
     power: true
     address: 0x08
+    device_id: heat_pump
 
 # ---- binary sensors --------------------------------------------------------
 binary_sensor:
   - platform: vaillant_vrc720
     register: maintenance_active
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: dhw_pump_active
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: outdoor_temperature_sensor_ok
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_valve_position
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: regulator_device_connected
     device: 1
+    device_id: vr92_device
 
 # ---- numbers (writable setpoints) ------------------------------------------
 number:
   - platform: vaillant_vrc720
     register: dhw_temperature_setpoint
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: continuous_heating_outdoor_temperature_limit
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: circuit_heating_curve_factor
     circuit: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: heating_zone_room_manual_temperature_setpoint
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_enabled
     zone: 0
+    device_id: system_regulator
 
 # ---- selects (writable operating modes) ------------------------------------
 select:
   - platform: vaillant_vrc720
     register: dhw_operating_mode
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: heating_zone_operating_mode
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: circuit_type
     circuit: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_special_function_mode
     zone: 0
+    device_id: system_regulator
 
 # ---- text sensors ----------------------------------------------------------
 text_sensor:
   - platform: vaillant_vrc720
     register: date
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: clock_time
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: zone_name
     zone: 0
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: regulator_device_firmware_version
     device: 1
+    device_id: vr92_device
 
 # ---- buttons (commands) ----------------------------------------------------
 button:
   - platform: vaillant_vrc720
     register: one_time_dhw_load
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: holiday_abort
+    device_id: system_regulator
   - platform: vaillant_vrc720
     register: quick_veto_cancel
     zone: 0
+    device_id: system_regulator
 
 # ---- climate (composed entities) -------------------------------------------
 # Zone climate: current/target temperature, humidity, operating mode
@@ -291,5 +345,7 @@ climate:
   - platform: vaillant_vrc720
     zone: 0
     quick_veto_duration: 3  # hours
+    device_id: system_regulator
   - platform: vaillant_vrc720
     dhw: true
+    device_id: system_regulator

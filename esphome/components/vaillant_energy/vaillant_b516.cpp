@@ -16,7 +16,10 @@ std::vector<uint8_t> b516_build_statistics_request(uint8_t period, uint8_t sourc
           static_cast<uint8_t>(period & 0x0F),
           0xFF,
           0xFF,
-          static_cast<uint8_t>(source & 0x0F),
+          // The source byte is a bitfield: the gateway uses 0x01, 0x42, 0x49,
+          // 0x83 and 0x84. Send it verbatim; masking to the low nibble loses
+          // the high bits and turns it into a different query.
+          source,
           static_cast<uint8_t>(usage & 0x0F),
           static_cast<uint8_t>(packed_date & 0xFF),
           static_cast<uint8_t>((packed_date >> 8) & 0xFF)};

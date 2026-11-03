@@ -25,6 +25,7 @@ DEPENDENCIES = ["vaillant_energy"]
 CONF_STATISTICS = "statistics"
 CONF_POWER = "power"
 CONF_SOURCE = "source"
+CONF_SOURCE_BYTE = "source_byte"
 CONF_USAGE = "usage"
 CONF_PERIOD = "period"
 CONF_DATE = "date"
@@ -53,12 +54,25 @@ def validate_date(value):
 def _validate_entity(config):
     if (CONF_STATISTICS in config) == (CONF_POWER in config):
         raise cv.Invalid("Specify exactly one of 'statistics' or 'power'")
+    if CONF_STATISTICS in config:
+        stats = config[CONF_STATISTICS]
+        if (CONF_SOURCE in stats) == (CONF_SOURCE_BYTE in stats):
+            raise cv.Invalid("Specify exactly one of 'source' or 'source_byte'")
     return config
 
 
 def _inject_default_name(config):
     if CONF_STATISTICS in config:
         stats = config[CONF_STATISTICS]
+        if CONF_SOURCE_BYTE in stats:
+            usage = USAGE_NAMES[stats[CONF_USAGE]] or "Sum"
+            name = f"Energy {usage} src {stats[CONF_SOURCE_BYTE]:02X} {PERIOD_NAMES[stats[CONF_PERIOD]]}"
+            # The same source/usage pair is polled on several targets, so the
+            # address has to be part of the name to keep it unique.
+            if CONF_TARGET_ADDRESS in config:
+                name += f" @0x{config[CONF_TARGET_ADDRESS]:02X}"
+            config.setdefault(CONF_NAME, name)
+            return config
         parts = [SOURCE_NAMES[stats[CONF_SOURCE]]]
         if USAGE_NAMES[stats[CONF_USAGE]] is not None:
             parts.append(USAGE_NAMES[stats[CONF_USAGE]])
@@ -71,7 +85,9 @@ def _inject_default_name(config):
 
 _STATISTICS_SCHEMA = cv.Schema(
     {
-        cv.Required(CONF_SOURCE): cv.one_of(*SOURCES, lower=True),
+        # Either the named nibble form or the raw bitfield byte the gateway uses.
+        cv.Optional(CONF_SOURCE): cv.one_of(*SOURCES, lower=True),
+        cv.Optional(CONF_SOURCE_BYTE): cv.int_range(min=0, max=255),
         cv.Required(CONF_USAGE): cv.one_of(*USAGES, lower=True),
         cv.Required(CONF_PERIOD): cv.one_of(*PERIODS, lower=True),
         # Without a date, daily windows use today's date from the hub's time
@@ -107,7 +123,10 @@ async def to_code(config: ConfigType) -> None:
     if CONF_STATISTICS in config:
         stats = config[CONF_STATISTICS]
         period = PERIODS[stats[CONF_PERIOD]]
-        source = SOURCES[stats[CONF_SOURCE]]
+        if CONF_SOURCE_BYTE in stats:
+            source = stats[CONF_SOURCE_BYTE]
+        else:
+            source = SOURCES[stats[CONF_SOURCE]]
         usage = USAGES[stats[CONF_USAGE]]
         if CONF_DATE in stats:
             date = stats[CONF_DATE]

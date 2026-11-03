@@ -1,0 +1,114 @@
+import esphome.codegen as cg
+from esphome.components import sensor
+import esphome.config_validation as cv
+from esphome.const import (
+    CONF_ACCURACY_DECIMALS,
+    CONF_DEVICE_CLASS,
+    CONF_ICON,
+    CONF_ID,
+    CONF_NAME,
+    CONF_UNIT_OF_MEASUREMENT,
+)
+from esphome.types import ConfigType
+
+from . import CONF_HEAT_PUMP_ID, HeatPumpSensor, VaillantHeatPump, vaillant_ns
+from .registers import (
+    U16_REGISTERS,
+    B51A_ICONS,
+    B51A_REGISTERS,
+    CONF_REGISTER,
+    ICONS,
+    REGISTERS,
+    REGISTER_TARGETS,
+)
+from esphome.components.vaillant_vrc720 import validate_target_address
+
+DEPENDENCIES = ["vaillant_heatpump"]
+
+CONF_TARGET_ADDRESS = "address"
+CONF_B51A_REGISTER = "b51a_register"
+
+UNKNOWN_ICON = "mdi:help-circle-outline"
+TEMPERATURE_ICON = "mdi:thermometer"
+
+
+def _inject_defaults(config):
+    """Name, unit, device class and accuracy come from the register tables."""
+    if CONF_B51A_REGISTER in config:
+        name = config[CONF_B51A_REGISTER]
+        _, _, _, _, _, label, device_class, unit, accuracy = B51A_REGISTERS[name]
+        config.setdefault(CONF_NAME, label)
+        config.setdefault(CONF_ACCURACY_DECIMALS, accuracy)
+        config.setdefault(CONF_ICON, B51A_ICONS.get(name, UNKNOWN_ICON))
+        if unit is not None:
+            config.setdefault(CONF_UNIT_OF_MEASUREMENT, unit)
+        if device_class is not None:
+            config.setdefault(CONF_DEVICE_CLASS, device_class)
+        return config
+    name = config[CONF_REGISTER]
+    _, _, _, label, device_class, unit, accuracy = REGISTERS[name]
+    config.setdefault(CONF_NAME, label)
+    config.setdefault(CONF_ACCURACY_DECIMALS, accuracy)
+    default_icon = ICONS.get(name)
+    if default_icon is None:
+        default_icon = UNKNOWN_ICON if name.startswith("unknown_") else TEMPERATURE_ICON
+    config.setdefault(CONF_ICON, default_icon)
+    if unit is not None:
+        config.setdefault(CONF_UNIT_OF_MEASUREMENT, unit)
+    if device_class is not None:
+        config.setdefault(CONF_DEVICE_CLASS, device_class)
+    return config
+
+
+_PLATFORM_SCHEMA = (
+    sensor.sensor_schema(HeatPumpSensor)
+    .extend(
+        {
+            cv.GenerateID(CONF_HEAT_PUMP_ID): cv.use_id(VaillantHeatPump),
+            cv.Optional(CONF_REGISTER): cv.one_of(*REGISTERS, lower=True),
+            cv.Optional(CONF_B51A_REGISTER): cv.one_of(*B51A_REGISTERS, lower=True),
+            cv.Optional("idx"): cv.int_range(min=0, max=255),
+            cv.Optional(CONF_TARGET_ADDRESS): validate_target_address,
+        }
+    )
+    .prepend_extra(_inject_defaults)
+)
+
+def _validate_one_selector(config):
+    if (CONF_REGISTER in config) == (CONF_B51A_REGISTER in config):
+        raise cv.Invalid("Specify exactly one of 'register' or 'b51a_register'")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(_PLATFORM_SCHEMA, _validate_one_selector)
+
+
+async def to_code(config: ConfigType) -> None:
+    var = cg.new_Pvariable(config[CONF_ID])
+    await cg.register_component(var, config)
+    parent = await cg.get_variable(config[CONF_HEAT_PUMP_ID])
+    cg.add(var.set_parent(parent))
+
+    if CONF_B51A_REGISTER in config:
+        name = config[CONF_B51A_REGISTER]
+        subgroup, reg, idx, codec, scale, _, _, _, _ = B51A_REGISTERS[name]
+        idx = config.get("idx", idx)
+        codec_expr = cg.RawExpression(f"esphome::vaillant::B51ACodec::{codec.upper()}")
+        cg.add(var.set_b51a_register(idx, subgroup, reg, codec_expr, scale))
+    else:
+        name = config[CONF_REGISTER]
+        reg, type_, _, _, _, _, _ = REGISTERS[name]
+        decode = "U16" if name in U16_REGISTERS else "AUTO"
+        cg.add(
+            var.set_b509_register(
+                reg, type_, cg.RawExpression(f"esphome::vaillant::B509Decode::{decode}")
+            )
+        )
+
+    # A per-entity target address overrides the table default (the tower
+    # reports a few registers that the heat pump itself answers with zero).
+    target = config.get(CONF_TARGET_ADDRESS, REGISTER_TARGETS.get(name, 0))
+    if target:
+        cg.add(var.set_target_address(target))
+
+    await sensor.register_sensor(var, config)

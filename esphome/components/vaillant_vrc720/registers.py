@@ -330,6 +330,11 @@ _REGISTERS += [
     _sensor("electricity_consumption_1_total", op=OP_LOCAL, gg=GG_SYSTEM, rr=0x005C, value_type=U32,
             icon=ICON_ENERGY, **_ENERGY),
     # --- numbers (writable) ---
+    # Manual: "AT Durchheizen ... Werkseinstellung: Aus" - the parameter is the
+    # outdoor temperature below which continuous heating runs. Live value here is
+    # exactly -26.00, i.e. the floor of this range acts as "off" (nothing is
+    # below it in this climate). Reads publish the raw value, so the entity shows
+    # -26.00 rather than "off"; the sentinel is not confirmed on the wire.
     _number("continuous_heating_outdoor_temperature_limit", op=OP_LOCAL, gg=GG_SYSTEM, rr=0x0002,
             value_type=F32, write_encoding=WRITE_F32, write_instance=0x00,
             min_value=-26, max_value=10, step=1, icon=ICON_SNOWFLAKE,
@@ -350,9 +355,13 @@ _REGISTERS += [
     _number("heating_flow_temperature_setpoint_maximum_at_heat_pump_fault", op=OP_LOCAL, gg=GG_SYSTEM,
             rr=0x0026, value_type=F32, write_encoding=WRITE_F32, write_instance=0x00,
             min_value=20, max_value=80, step=1, icon=ICON_BOILER, **_TEMP),
+    # Manual: "Hysterese Speicherladung: K ... Werkseinstellung 7 K (Wärmepumpe)",
+    # described in whole kelvin, and the heat pump's installer level lists the
+    # same parameter with step 1. Live value on this installation is 6.00, so the
+    # slider granularity is 1 K; reads still publish the exact register value.
     _number("cylinder_loading_start_hysteresis", op=OP_LOCAL, gg=GG_SYSTEM, rr=0x0027, value_type=F32,
             write_encoding=WRITE_F32, write_instance=0xFF,
-            min_value=3, max_value=20, step=0.5, icon=ICON_WATER,
+            min_value=3, max_value=20, step=1, icon=ICON_WATER,
             entity_category=ENTITY_CATEGORY_CONFIG, **_TEMP_DELTA),
     _number("cylinder_loading_offset", op=OP_LOCAL, gg=GG_SYSTEM, rr=0x0029, value_type=F32,
             write_encoding=WRITE_F32, write_instance=0x00,
@@ -442,9 +451,14 @@ _REGISTERS += [
             value_type=F32, icon=ICON_TEMPERATURE, **_TEMP_DELTA, **_CIRCUIT_SENSOR),
     _select("circuit_frost_protection_mode", op=OP_LOCAL, gg=GG_CIRCUITS, rr=0x000E, value_type=ENUM16,
             write_instance=None, options=OFFMODE_OPTIONS, icon=ICON_SNOWFLAKE, **_CIRCUIT_SENSOR),
+    # Manual (sensoCOMFORT 0020288147_04 chapter 2.12): "Mögliche Heizkurven
+    # 0,1 bis 4,0" - so the floor is 0.1, not 0.2. The heat pump's installer
+    # level lists 0.4-4.0, but that is the heat pump's view of a parameter the
+    # VRC720 owns (the row is footnoted "does not appear when a system regulator
+    # is connected"), so the regulator's manual wins.
     _number("circuit_heating_curve_factor", op=OP_LOCAL, gg=GG_CIRCUITS, rr=0x000F, value_type=F32,
             write_encoding=WRITE_F32, write_instance=None,
-            min_value=0.2, max_value=4.0, step=0.1, icon=ICON_CHART_BELL_CURVE_CUMULATIVE,
+            min_value=0.1, max_value=4.0, step=0.1, icon=ICON_CHART_BELL_CURVE_CUMULATIVE,
             entity_category=ENTITY_CATEGORY_CONFIG, **_CIRCUIT_SENSOR),
     _number("heating_circuit_flow_temperature_setpoint_maximum", op=OP_LOCAL, gg=GG_CIRCUITS, rr=0x0010,
             value_type=F32, write_encoding=WRITE_F32, write_instance=None,

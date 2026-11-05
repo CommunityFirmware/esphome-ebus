@@ -80,11 +80,14 @@ REGISTERS = {
     # Ratio to the documented compressor_speed (0D 0A, rev/s) is 57-62 across
     # the ramp and ~59 at steady speed, and it reads exactly 0.0 when the
     # compressor stops: this is compressor speed in rpm.
-    # NOT the same quantity as `0D 0A` x 60. The device display (T.0.93) shows
-    # 30.0 rev/s while this register carried 1923-1926, and at high load the two
-    # agreed within 1 % (58.7 rev/s vs ~3500). Either it is a measured shaft speed
-    # that overshoots the commanded value at part load, or it is a different
-    # quantity altogether. Unit left as rpm, identity unconfirmed.
+    # NOT usable as `0D 0A` x 60 by any fixed factor. The device display (T.0.93)
+    # shows 30.0 rev/s while this register carried 1923-1926, and tight pairs
+    # sampled within 5 s give ratios anywhere from 55.9 to 88.2 - including three
+    # different ratios at the same 30.0 rev/s. That spread is the signature of two
+    # registers read at different moments during a ramp, so neither "stable 57-62"
+    # nor "65-67 at part load" is evidence of anything. rpm stays a plausible but
+    # unproven unit; a measured shaft speed overshooting the commanded value
+    # remains the best guess.
     "compressor_speed_rpm": (0x5E, 0x0D, F32, "Compressor Speed (5E 0D)", None, "rpm", 0),
     "unknown_04_0a": (0x04, 0x0A, U8, "Register 04 0A (unknown)", None, None, 0),
     "unknown_4e_0d": (0x4E, 0x0D, U8, "Register 4E 0D (unknown)", None, None, 0),
@@ -115,12 +118,17 @@ REGISTERS = {
 # B509: AUTO decode (payload length carries the width). Selectors identified
 # after the initial generation carry the spec's unit here: the "unknown" labels
 # were placeholders, the column values were not.
-    # Manual T.0.21 drives the valve over 0-100 % (step 5) while the statistics
-    # menu counts "EEV Schritte" as a separate quantity, so the unit stays open.
-    # Observed 91-94, which fits either reading - no evidence either way yet.
+    # STEPS, RESOLVED: the valve reached 250 on 2026-11-05, which a 0-100 %
+    # carrier cannot represent, so this is the absolute step position (the
+    # statistics menu's "EEV Schritte" quantity). The manual's T.0.21 "Position:
+    # EEV 0-100 %" is the actuator-test *set* scale, not this readback.
     "gw_28_0a": (0x28, 0x0A, F32, "Electronic Expansion Valve Absolute Position (28 0A)", None, "steps", 0),
     "gw_49_0a": (0x49, 0x0A, F32, "Fan 2 Speed (49 0A)", None, "rpm", 0),
-    "gw_49_0d": (0x49, 0x0D, F32, "Register 49 0D (unknown) (49 0D)", None, None, 1),
+    # Moved 1.0 -> 2.0 on 2026-11-05 after sitting at 1.0 for days, so it carries
+    # a mode/state rather than a flag. Best candidate: a second operating-state
+    # register next to `48 0D` (the map documents `49 0A`; the gateway polls `0D`,
+    # the same type-byte mismatch we track for 5B/AC/BC/C4).
+    "gw_49_0d": (0x49, 0x0D, F32, "Register 49 0D (state, meaning open)", None, None, 0),
     # The spec names `5B 09`, the device answers `5B 0D` with float32 watts;
     # B516 sub 0x14 and B51A 0x24 (kW) carry the same quantity.
     "gw_5b_0d": (0x5B, 0x0D, F32, "Electrical Input Power (5B 0D)", "power", "W", 0),
@@ -129,9 +137,11 @@ REGISTERS = {
     "gw_6a_09": (0x6A, 0x09, F32, "Refrigerant High Pressure (6A 09)", "pressure", "bar", 1),
     "gw_a0_0a": (0xA0, 0x0A, F32, "Register A0 0A (unknown) (A0 0A)", None, None, 1),
     "gw_ac_0d": (0xAC, 0x0D, F32, "Register AC 0D (unknown) (AC 0D)", None, None, 1),
-    # Air-side temperature ~1 K below the outdoor sensor and ~2 K below the air
-    # inlet register; identity still open (it is not the evaporator, which sits
-    # at 0-1 C during heating).
+    # Air-side temperature: 6.2-7.1 C live, i.e. ~0.6 K below the confirmed air
+    # inlet `DE 08`; identity still open (it is not the evaporator, which sits at
+    # 0-1 C during heating). CAUTION: it reports exactly 0.0 C while the unit is
+    # idle, which is the device saying "no value", not a real air temperature of
+    # freezing - read a 0.0 here as absent.
     "gw_ac_0e": (0xAC, 0x0E, F32, "Air Temperature (AC 0E)", "temperature", "\u00b0C", 1),
     "gw_ad_0d": (0xAD, 0x0D, F32, "Register AD 0D (unknown) (AD 0D)", None, None, 1),
     "gw_b8_0d": (0xB8, 0x0D, F32, "Register B8 0D (unknown) (B8 0D)", None, None, 1),

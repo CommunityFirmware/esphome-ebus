@@ -124,11 +124,6 @@ REGISTERS = {
     # EEV 0-100 %" is the actuator-test *set* scale, not this readback.
     "gw_28_0a": (0x28, 0x0A, F32, "Electronic Expansion Valve Absolute Position (28 0A)", None, "steps", 0),
     "gw_49_0a": (0x49, 0x0A, F32, "Fan 2 Speed (49 0A)", None, "rpm", 0),
-    # Moved 1.0 -> 2.0 on 2026-11-05 after sitting at 1.0 for days, so it carries
-    # a mode/state rather than a flag. Best candidate: a second operating-state
-    # register next to `48 0D` (the map documents `49 0A`; the gateway polls `0D`,
-    # the same type-byte mismatch we track for 5B/AC/BC/C4).
-    "gw_49_0d": (0x49, 0x0D, F32, "Register 49 0D (state, meaning open)", None, None, 0),
     # The spec names `5B 09`, the device answers `5B 0D` with float32 watts;
     # B516 sub 0x14 and B51A 0x24 (kW) carry the same quantity.
     "gw_5b_0d": (0x5B, 0x0D, F32, "Electrical Input Power (5B 0D)", "power", "W", 0),
@@ -436,6 +431,23 @@ ENUM_REGISTERS = {
         "Operating State (HMU)",
         {1: "heating", 5: "dhw"},
         "mdi:state-machine",
+    ),
+    # 49 0D: the active heating circuit, identified on 2026-11-05 by correlating a
+    # full day of captures - value 2 appeared in 9 samples and every one of them
+    # was inside a DHW charge (53 0D = dhw_compressor_active, flow 43-59 C,
+    # compressor 50 rev/s), while 1 appeared in 50 samples covering heating,
+    # run-on, off and standby. So it mirrors the demand/valve position with its own
+    # codes: 1 = heating, 2 = dhw. `48 0D` carries the same distinction as 1/5.
+    # Decode stays AUTO: the reply width was never measured for this selector.
+    # (The map documents `49 0A`; the gateway polls `0D` - the same type-byte
+    # mismatch we track for 5B/AC/BC/C4.)
+    "active_circuit": (
+        0x49,
+        0x0D,
+        "auto",
+        "Active Circuit (49 0D)",
+        {1: "heating", 2: "dhw"},
+        "mdi:swap-horizontal",
     ),
     # 53 0D: two value bytes (68 00 = 104) plus eight FF padding bytes, i.e. the
     # device's "S.<code>" operating status. Publishing it as a text sensor keeps

@@ -125,32 +125,40 @@ wifi_password: "..."
 
 ESPHome can expose entities grouped as separate devices in Home Assistant,
 with the adapter acting as the hub. Declare the devices under `esphome:` and
-point entities at them with `device_id:`. Group by the physical bus device you
-contact — everything read from the regulator forms one device, the heat pump
-power query another:
+point entities at them with `device_id:`. Group them by the physical eBUS node
+the value came from — one device per node we talk to:
 
 ```yaml
 esphome:
   name: vrc720-ebus-adapter
   devices:
-    - id: system_regulator
+    - id: system_regulator   # eBUS 0x15, VRC 720
       name: "System Regulator"
-    - id: heat_pump
+    - id: heat_pump          # eBUS 0x08, aroTHERM plus
       name: "Heat Pump"
+    - id: hydraulic_tower    # eBUS 0x76, uniTOWER plus
+      name: "Hydraulic Tower"
 
 sensor:
   - platform: vaillant_vrc720
     register: outdoor_temperature
     device_id: system_regulator
-  - platform: vaillant_vrc720
-    register: zone_room_temperature
-    zone: 0
-    device_id: system_regulator
+  - platform: vaillant_heatpump
+    register: flow_temperature
+    device_id: heat_pump
+  - platform: vaillant_heatpump
+    register: tower_water_flow_rate
+    device_id: hydraulic_tower
   - platform: vaillant_energy
     power: true
     address: 0x08
     device_id: heat_pump
 ```
+
+Every entity then sits on the node it came from: B524 from the regulator, B509
+and B51A selectors plus the B516 queries from the heat pump, and the handful of
+selectors the heat pump answers with zero or not at all — together with the
+tower's own energy counters — from the hydraulic tower.
 
 Remote controls (VR 92 etc.) read via the regulator's OP=0x06 device slots can
 be exposed as their own sub-devices the same way — see

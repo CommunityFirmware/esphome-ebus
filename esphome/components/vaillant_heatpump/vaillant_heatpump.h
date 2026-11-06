@@ -83,7 +83,8 @@ class VaillantHeatPump final : public PollingComponent {
   std::vector<Query> queries_;
   // Queries are spread evenly across the update interval instead of being
   // queued in one burst: a burst of 30 requests fills the hub queue and makes
-  // it drop polls of the other components.
+  // it drop polls of the other components. A cycle that does not finish inside
+  // one interval is resumed by the next update() rather than restarted.
   size_t next_index_{0};
   uint32_t gap_ms_{2000};
   uint32_t last_sent_ms_{0};

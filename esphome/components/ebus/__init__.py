@@ -28,14 +28,18 @@ DEFAULT_ARBITRATION_DELAY_US = 200
 DEFAULT_RATE_LIMIT_STARTUP_PER_S = 2.0
 DEFAULT_RATE_LIMIT_STEADY_PER_S = 1.0
 DEFAULT_RATE_LIMIT_STARTUP_DURATION = "60s"
+# Upper bound for the configured ceiling. At 2400 baud one telegram occupies
+# ~40 ms of the wire, so the bus physically carries only a handful of telegrams
+# per second; a larger ceiling would stop protecting the bus and could jam it.
+RATE_LIMIT_MAX_PER_S = 5.0
 
 RATE_LIMIT_SCHEMA = cv.Schema(
     {
         cv.Optional(CONF_RATE_LIMIT_STARTUP, default=DEFAULT_RATE_LIMIT_STARTUP_PER_S): cv.float_range(
-            min=0, max=100
+            min=0, max=RATE_LIMIT_MAX_PER_S
         ),
         cv.Optional(CONF_RATE_LIMIT_STEADY, default=DEFAULT_RATE_LIMIT_STEADY_PER_S): cv.float_range(
-            min=0, max=100
+            min=0, max=RATE_LIMIT_MAX_PER_S
         ),
         cv.Optional(
             CONF_RATE_LIMIT_STARTUP_DURATION, default=DEFAULT_RATE_LIMIT_STARTUP_DURATION

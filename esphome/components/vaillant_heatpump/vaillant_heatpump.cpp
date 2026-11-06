@@ -13,11 +13,20 @@ static const uint8_t B509_SB = 0x09;
 static const uint8_t B51A_SB = 0x1A;
 
 void VaillantHeatPump::update() {
-  // Start a new cycle; loop() paces the individual queries.
-  this->next_index_ = 0;
+  // Resume an unfinished cycle instead of restarting it. A cycle that overruns
+  // the interval (a longer subscription list, or a hub that is being starved by
+  // the other components) would otherwise be reset to index 0 every interval,
+  // and the tail of the list would never be polled at all.
+  if (this->cycle_started_ && this->next_index_ < this->queries_.size()) {
+    ESP_LOGD(TAG, "Poll cycle still at %u/%u queries, continuing", static_cast<unsigned>(this->next_index_),
+             static_cast<unsigned>(this->queries_.size()));
+    return;
+  }
+  // Start a new cycle; loop() paces the individual queries across the interval.
   const uint32_t interval = this->get_update_interval();
   const uint32_t count = static_cast<uint32_t>(this->queries_.empty() ? 1 : this->queries_.size());
   this->gap_ms_ = std::max<uint32_t>(200, interval / count);
+  this->next_index_ = 0;
   this->cycle_started_ = true;
 }
 

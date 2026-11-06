@@ -835,7 +835,7 @@ void VRC720Climate::on_mode_value_(const VRC720Value &value) {
       this->mode = climate::CLIMATE_MODE_HEAT;
       break;
     default:
-      ESP_LOGW(TAG, "Unknown operating mode %d", value.integer);
+      ESP_LOGW(TAG, "Unknown operating mode %d", static_cast<int>(value.integer));
       return;
   }
   this->mode_known_ = true;
@@ -988,10 +988,25 @@ void VRC720Climate::control(const climate::ClimateCall &call) {
     this->update_action_();
   }
   if (call.get_target_temperature().has_value()) {
-    const float target = *call.get_target_temperature();
-    this->write_(this->dhw_ ? CLIMATE_RR_DHW_SETPOINT : CLIMATE_RR_ZONE_MANUAL_SETPOINT,
-                 B524WriteEncoding::F32, target, revert);
-    this->target_temperature = target;
+    // ClimateCall validates the mode/preset enums and rejects NaN, but it never
+    // clamps the target temperature: the visual min/max only shape the Home
+    // Assistant UI. An API client, script or automation can send any float, so
+    // clamp here before the value goes on the bus into the setpoint register.
+    const float requested = *call.get_target_temperature();
+    const float lo = this->traits_.get_visual_min_temperature();
+    const float hi = this->traits_.get_visual_max_temperature();
+    if (std::isnan(requested) || std::isnan(lo) || std::isnan(hi) || lo > hi) {
+      ESP_LOGW(TAG, "Ignoring target temperature %.2f: no usable range", requested);
+    } else {
+      const float target = esphome::clamp(requested, lo, hi);
+      if (target != requested) {
+        ESP_LOGW(TAG, "Target temperature %.2f clamped to %.2f (allowed %.2f..%.2f)", requested, target, lo,
+                 hi);
+      }
+      this->write_(this->dhw_ ? CLIMATE_RR_DHW_SETPOINT : CLIMATE_RR_ZONE_MANUAL_SETPOINT,
+                   B524WriteEncoding::F32, target, revert);
+      this->target_temperature = target;
+    }
   }
   if (call.get_preset().has_value()) {
     const auto preset = *call.get_preset();

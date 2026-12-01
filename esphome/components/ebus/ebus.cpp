@@ -89,15 +89,16 @@ void EBUSHub::dump_config() {
   ESP_LOGCONFIG(TAG, "  Arbitration delay: %u us", (unsigned) this->arbitration_delay_us_);
   ESP_LOGCONFIG(TAG, "  Rate limit: %.1f/s startup (%us), %.1f/s steady", this->rate_startup_per_s_,
                 (unsigned) (this->rate_startup_duration_ms_ / 1000), this->rate_steady_per_s_);
-  ESP_LOGCONFIG(TAG, "  Transactions: %u ok, %u failed (%u bus lost, %u CRC errors)", this->stat_success_,
-                this->stat_failed_, this->stat_bus_lost_, this->stat_crc_errors_);
-  ESP_LOGCONFIG(TAG, "  Passive: %u frames, %u responses seen", this->stat_frames_seen_,
-                this->stat_responses_seen_);
-  ESP_LOGCONFIG(TAG, "  RX bytes: %u", this->stat_rx_bytes_);
+  ESP_LOGCONFIG(TAG, "  Transactions: %u ok, %u failed (%u bus lost, %u CRC errors)",
+                (unsigned) this->stat_success_, (unsigned) this->stat_failed_, (unsigned) this->stat_bus_lost_,
+                (unsigned) this->stat_crc_errors_);
+  ESP_LOGCONFIG(TAG, "  Passive: %u frames, %u responses seen", (unsigned) this->stat_frames_seen_,
+                (unsigned) this->stat_responses_seen_);
+  ESP_LOGCONFIG(TAG, "  RX bytes: %u", (unsigned) this->stat_rx_bytes_);
   for (size_t i = 0; i < this->peer_count_; i++) {
     const EBUSPeer &peer = this->peers_[i];
     ESP_LOGCONFIG(TAG, "  Peer 0x%02X (%s): %u frames, last seen %us ago", peer.address,
-                  is_master_address(peer.address) ? "master" : "slave", peer.frame_count,
+                  is_master_address(peer.address) ? "master" : "slave", (unsigned) peer.frame_count,
                   (unsigned) ((millis() - peer.last_seen_ms) / 1000));
   }
 }

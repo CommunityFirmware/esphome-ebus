@@ -7,6 +7,7 @@ from esphome.const import (
     CONF_ICON,
     CONF_ID,
     CONF_NAME,
+    CONF_STATE_CLASS,
     CONF_UNIT_OF_MEASUREMENT,
 )
 from esphome.types import ConfigType
@@ -20,6 +21,8 @@ from .registers import (
     ICONS,
     REGISTERS,
     REGISTER_TARGETS,
+    icon_for,
+    state_class_for,
 )
 from esphome.components.vaillant_vrc720 import validate_target_address
 
@@ -39,11 +42,19 @@ def _inject_defaults(config):
         _, _, _, _, _, label, device_class, unit, accuracy = B51A_REGISTERS[name]
         config.setdefault(CONF_NAME, label)
         config.setdefault(CONF_ACCURACY_DECIMALS, accuracy)
-        config.setdefault(CONF_ICON, B51A_ICONS.get(name, UNKNOWN_ICON))
+        config.setdefault(CONF_ICON, icon_for(label, B51A_ICONS.get(name, UNKNOWN_ICON)))
         if unit is not None:
             config.setdefault(CONF_UNIT_OF_MEASUREMENT, unit)
         if device_class is not None:
             config.setdefault(CONF_DEVICE_CLASS, device_class)
+        # Every numeric register needs a state_class, otherwise Home Assistant
+        # keeps it out of long-term statistics. Run it through the schema
+        # validator: prepend_extra runs after the platform schema, so a plain
+        # string would reach codegen unconverted and fail to compile against
+        # sensor::StateClass.
+        config.setdefault(
+            CONF_STATE_CLASS, sensor.validate_state_class(state_class_for(name, label, unit))
+        )
         return config
     name = config[CONF_REGISTER]
     _, _, _, label, device_class, unit, accuracy = REGISTERS[name]
@@ -52,11 +63,15 @@ def _inject_defaults(config):
     default_icon = ICONS.get(name)
     if default_icon is None:
         default_icon = UNKNOWN_ICON if name.startswith("unknown_") else TEMPERATURE_ICON
-    config.setdefault(CONF_ICON, default_icon)
+    config.setdefault(CONF_ICON, icon_for(label, default_icon))
     if unit is not None:
         config.setdefault(CONF_UNIT_OF_MEASUREMENT, unit)
     if device_class is not None:
         config.setdefault(CONF_DEVICE_CLASS, device_class)
+    # Same rule as above: every B509 register gets a state_class too.
+    config.setdefault(
+        CONF_STATE_CLASS, sensor.validate_state_class(state_class_for(name, label, unit))
+    )
     return config
 
 

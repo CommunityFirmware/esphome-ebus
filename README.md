@@ -377,7 +377,7 @@ esphome config examples/host-vrc720-test.yaml
 # eBUS simulator (tests/host_test.py) and asserts telegrams, ACKs, NAK retry,
 # writes, and published entity states
 esphome compile examples/host-vrc720-test.yaml
-python3 tests/host_test.py
+uv run python tests/host_test.py
 
 # target firmware (config/ holds your device config + secrets.yaml)
 esphome compile config/esp32-c6-vrc720.yaml

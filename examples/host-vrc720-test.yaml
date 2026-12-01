@@ -6,7 +6,7 @@
 # and answers B524 reads with canned register values.
 #
 # Build:  esphome compile examples/host-vrc720-test.yaml
-# Run:    python3 tests/host_test.py
+# Run:    uv run python tests/host_test.py
 
 esphome:
   name: vrc720-host-test

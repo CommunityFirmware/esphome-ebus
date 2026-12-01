@@ -27,14 +27,20 @@ esphome:
   # controls (VR 92 etc.) read via the regulator's OP=0x06 device slots get
   # their own sub-devices, as shown for slots 1 and 2 below.
   devices:
+    # `relation: via` is required from ESPHome 2026.11 on: these bus nodes are
+    # reached through the adapter rather than being separate child devices.
     - id: system_regulator
       name: "System Regulator"
+      relation: via
     - id: heat_pump
       name: "Heat Pump"
+      relation: via
     - id: vr92_device
       name: "VR 92"
+      relation: via
     - id: thermostat_device
       name: "Thermostat"
+      relation: via
 
 esp32:
   # The eBUS Adapter Shield C6 uses an ESP32-C6-MINI-1 module (4 MB flash);
@@ -43,6 +49,11 @@ esp32:
   variant: esp32c6
   framework:
     type: esp-idf
+    advanced:
+      # The module's flash answers to the generic SPI driver, so build only that
+      # one: the unused vendor drivers are linked code that costs IRAM (ESPHome
+      # asks for this as a boot-log warning until it is set).
+      flash_chip: generic
 
 external_components:
   - source:

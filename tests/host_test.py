@@ -30,7 +30,7 @@ against a Python VRC720 simulator connected through a PTY:
 - the firmware log is asserted for the entity states published from the
   polled registers.
 
-Usage: python3 tests/host_test.py [path-to-host-binary]
+Usage: uv run python tests/host_test.py [path-to-host-binary]
 Exit code 0 = pass, 1 = fail.
 """
 
